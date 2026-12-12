@@ -21,13 +21,13 @@ const SIZE_CLASSES: Record<NonNullable<AvatarProps['size']>, string> = {
 };
 
 const AVATAR_COLOR_PALETTES = [
-  'from-amber-700/90 via-amber-900 to-slate-950 text-amber-100',
+  'from-violet-700/90 via-violet-900 to-slate-950 text-violet-100',
   'from-rose-700/90 via-rose-950 to-slate-950 text-rose-100',
   'from-emerald-700/90 via-emerald-950 to-slate-950 text-emerald-100',
   'from-indigo-700/90 via-indigo-950 to-slate-950 text-indigo-100',
   'from-violet-700/90 via-violet-950 to-slate-950 text-violet-100',
   'from-cyan-700/90 via-cyan-950 to-slate-950 text-cyan-100',
-  'from-orange-700/90 via-orange-950 to-slate-950 text-orange-100',
+  'from-violet-700/90 via-violet-950 to-slate-950 text-violet-100',
   'from-teal-700/90 via-teal-950 to-slate-950 text-teal-100',
 ];
 
@@ -76,7 +76,7 @@ export function Avatar({
   const paletteClass = deriveColorPalette(name);
 
   const ringClass = speaking
-    ? 'border-2 border-amber-400 ring-[3px] ring-amber-400/75 ring-offset-2 ring-offset-[#0d1117]'
+    ? 'border-2 border-violet-300 ring-[3px] ring-violet-300/75 ring-offset-2 ring-offset-[#0d1117]'
     : 'border-2 border-slate-700/80';
 
   const content =
@@ -88,7 +88,7 @@ export function Avatar({
         {speaking && (
           <span
             aria-hidden="true"
-            className={`pointer-events-none absolute -inset-1 ${radiusClass} border-2 border-amber-400/75 animate-ping`}
+            className={`pointer-events-none absolute -inset-1 ${radiusClass} border-2 border-violet-300/75 animate-ping`}
           />
         )}
         <span className="relative z-10">{initials}</span>
@@ -100,7 +100,7 @@ export function Avatar({
         {speaking && (
           <span
             aria-hidden="true"
-            className={`pointer-events-none absolute -inset-1 ${radiusClass} border-2 border-amber-400/80 animate-pulse`}
+            className={`pointer-events-none absolute -inset-1 ${radiusClass} border-2 border-violet-300/80 animate-pulse`}
           />
         )}
         <img

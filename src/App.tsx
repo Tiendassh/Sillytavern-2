@@ -158,6 +158,13 @@ export default function App() {
         typeof stored.photoRandomChance === 'number'
           ? stored.photoRandomChance
           : DEFAULT_PHOTO_RANDOM_CHANCE,
+      mediaMode:
+        stored.mediaMode === 'off' ||
+        stored.mediaMode === 'video' ||
+        stored.mediaMode === 'both'
+          ? stored.mediaMode
+          : 'image',
+      videoEndpointUrl: (stored.videoEndpointUrl || '').trim(),
     };
   });
   const [imageConfig, setImageConfig] = useState<ImageGenConfig>(() => ({
@@ -399,18 +406,18 @@ export default function App() {
           if (savedMotorPresets) {
             setMotorPresets((prev) =>
               mergeMotorPresetCollection({
-                chatPresets: [
-                  ...(savedMotorPresets.chatPresets || []),
-                  ...prev.chatPresets.filter((p) => !p.isBuiltin),
-                ],
-                imagePresets: [
-                  ...(savedMotorPresets.imagePresets || []),
-                  ...prev.imagePresets.filter((p) => !p.isBuiltin),
-                ],
-                ttsPresets: [
-                  ...(savedMotorPresets.ttsPresets || []),
-                  ...prev.ttsPresets.filter((p) => !p.isBuiltin),
-                ],
+                chatPresets:
+                  savedMotorPresets.chatPresets?.length
+                    ? savedMotorPresets.chatPresets
+                    : prev.chatPresets,
+                imagePresets:
+                  savedMotorPresets.imagePresets?.length
+                    ? savedMotorPresets.imagePresets
+                    : prev.imagePresets,
+                ttsPresets:
+                  savedMotorPresets.ttsPresets?.length
+                    ? savedMotorPresets.ttsPresets
+                    : prev.ttsPresets,
               })
             );
           }
@@ -516,6 +523,9 @@ export default function App() {
                   activePrompt?.post_history_instructions ??
                   savedChat?.postHistoryNote ??
                   prev.postHistoryNote,
+                mediaMode: savedChat?.mediaMode ?? prev.mediaMode ?? 'image',
+                videoEndpointUrl:
+                  savedChat?.videoEndpointUrl ?? prev.videoEndpointUrl ?? '',
               };
             });
           } else if (savedChat) {
@@ -541,6 +551,9 @@ export default function App() {
                   prev.customModel ||
                   configData?.defaultCustomModel ||
                   'llama3.2:3b',
+                mediaMode: savedChat.mediaMode ?? prev.mediaMode ?? 'image',
+                videoEndpointUrl:
+                  savedChat.videoEndpointUrl ?? prev.videoEndpointUrl ?? '',
               };
             });
           } else if (configData) {
@@ -1141,44 +1154,94 @@ export default function App() {
         void handlePlayMessageAudio(cacheKey, cleanFinalText, char);
       }
 
-      // Block 5: Trigger photo independently when cooldown allows (8 turns minimum)
-      if (triggerEval.shouldTrigger && triggerEval.trigger) {
-        const photoTrigger = triggerEval.trigger;
-        void apiFetch('/api/photos/generate', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            character: char,
-            sceneState: nextScene,
-            trigger: photoTrigger,
-            imageConfig: effectiveImage,
-          }),
-        })
-          .then((res) => (res.ok ? res.json() : null))
-          .then(
-            (data: { ok?: boolean; skipped?: boolean; photo?: ChatMessage['photo'] } | null) => {
-              if (!data?.ok || !data.photo) return;
-              const photoData = data.photo;
-              const photoMsg: ChatMessage = {
-                id: `msg-photo-${Date.now().toString(36)}`,
-                role: 'assistant',
-                type: 'photo',
-                photo: photoData,
-                swipes: [photoData.caption || ''],
-                swipeIndex: 0,
-                timestamp: Date.now(),
-              };
-              updateSessionMessages(char.id, (prev) => [...prev, photoMsg]);
-              void handleSaveSceneState({
-                ...nextScene,
-                hasSentPhotoBefore: true,
-                turnsSinceLastPhoto: 0,
-              });
-            }
-          )
-          .catch(() => {
-            // Photo generation failed cleanly without breaking chat flow
-          });
+      // Block 5: Medios (imagen y/o video) segun mediaMode. El default sigue
+      // siendo 'image'; 'off' no dispara nada y 'both' pide foto y video.
+      const mediaMode = effectiveChat.mediaMode ?? 'image';
+      const wantsImage = mediaMode === 'image' || mediaMode === 'both';
+      const wantsVideo = mediaMode === 'video' || mediaMode === 'both';
+      if (
+        (wantsImage || wantsVideo) &&
+        triggerEval.shouldTrigger &&
+        triggerEval.trigger
+      ) {
+        const mediaTrigger = triggerEval.trigger;
+
+        if (wantsImage) {
+          void apiFetch('/api/photos/generate', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              character: char,
+              sceneState: nextScene,
+              trigger: mediaTrigger,
+              imageConfig: effectiveImage,
+            }),
+          })
+            .then((res) => (res.ok ? res.json() : null))
+            .then(
+              (data: { ok?: boolean; skipped?: boolean; photo?: ChatMessage['photo'] } | null) => {
+                if (!data?.ok || !data.photo) return;
+                const photoData = data.photo;
+                const photoMsg: ChatMessage = {
+                  id: `msg-photo-${Date.now().toString(36)}`,
+                  role: 'assistant',
+                  type: 'photo',
+                  photo: photoData,
+                  swipes: [photoData.caption || ''],
+                  swipeIndex: 0,
+                  timestamp: Date.now(),
+                };
+                updateSessionMessages(char.id, (prev) => [...prev, photoMsg]);
+                void handleSaveSceneState({
+                  ...nextScene,
+                  hasSentPhotoBefore: true,
+                  turnsSinceLastPhoto: 0,
+                });
+              }
+            )
+            .catch(() => {
+              // Photo generation failed cleanly without breaking chat flow
+            });
+        }
+
+        if (wantsVideo) {
+          void apiFetch('/api/video/generate', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              character: char,
+              sceneState: nextScene,
+              trigger: mediaTrigger,
+              videoEndpointUrl: effectiveChat.videoEndpointUrl || '',
+              imageConfig: effectiveImage,
+            }),
+          })
+            .then((res) => (res.ok ? res.json() : null))
+            .then(
+              (data: { ok?: boolean; video?: ChatMessage['video'] } | null) => {
+                if (!data?.ok || !data.video) return;
+                const videoData = data.video;
+                const videoMsg: ChatMessage = {
+                  id: `msg-video-${Date.now().toString(36)}`,
+                  role: 'assistant',
+                  type: 'video',
+                  video: videoData,
+                  swipes: [videoData.caption || ''],
+                  swipeIndex: 0,
+                  timestamp: Date.now(),
+                };
+                updateSessionMessages(char.id, (prev) => [...prev, videoMsg]);
+                void handleSaveSceneState({
+                  ...nextScene,
+                  hasSentPhotoBefore: true,
+                  turnsSinceLastPhoto: 0,
+                });
+              }
+            )
+            .catch(() => {
+              // Video generation failed cleanly without breaking chat flow
+            });
+        }
       }
     } catch (err) {
       if (!stripEstadoForDisplay(accumulated).trim()) {
@@ -1511,8 +1574,8 @@ export default function App() {
       ...prev,
       customBaseUrl: normalizeChatBaseUrl(prev.customBaseUrl),
       customModel: prev.customModel.trim() || 'qwen-uncensored',
-      temperature: 0.85,
-      maxTokens: 900,
+      temperature: 0.75,
+      maxTokens: 260,
       globalSystemPrompt: CAMI_ROLEPLAY_SYSTEM_PROMPT,
       postHistoryNote: CAMI_POST_HISTORY_NOTE,
     }));
@@ -1693,13 +1756,13 @@ export default function App() {
                 onClick={() => setActiveTab(item.id)}
                 className={`relative py-4 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   active
-                    ? 'text-amber-400'
+                    ? 'text-violet-300'
                     : 'text-slate-400 hover:text-slate-100'
                 }`}
               >
                 {item.label}
                 {active && (
-                  <span className="absolute inset-x-0 bottom-0 h-0.5 bg-amber-400" />
+                  <span className="absolute inset-x-0 bottom-0 h-0.5 bg-violet-300" />
                 )}
               </button>
             );
@@ -1730,7 +1793,7 @@ export default function App() {
               setConfigMenuTab('models');
               setConfigMenuOpen(true);
             }}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-700 bg-[#151c28] text-slate-200 hover:border-amber-500/60 hover:text-amber-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-700 bg-[#151c28] text-slate-200 hover:border-violet-400/60 hover:text-violet-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             aria-label="Menú de configuración"
             title="Menú de configuración (Tu perfil, Modelos, Parámetros, System Prompt, Presets, Stop Strings)"
           >
@@ -1740,7 +1803,7 @@ export default function App() {
           <button
             type="button"
             onClick={handleCreateCharacter}
-            className="inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-violet-400 text-slate-950 hover:bg-violet-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             aria-label="Nuevo Personaje"
           >
             <Plus className="w-3.5 h-3.5" />
@@ -1767,7 +1830,7 @@ export default function App() {
                 value={charSearch}
                 onChange={(e) => setCharSearch(e.target.value)}
                 placeholder="Buscar personaje..."
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-800 pl-8 pr-3 py-1.5 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
+                className="w-full rounded-lg bg-[#0d1117] border border-slate-800 pl-8 pr-3 py-1.5 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-violet-400"
               />
             </div>
           </div>
@@ -1791,7 +1854,7 @@ export default function App() {
                   }}
                   className={`w-full text-left flex items-center gap-3 p-2.5 rounded-lg border transition-colors cursor-pointer ${
                     isSelected
-                      ? 'bg-[#1a2230] border-amber-500/40'
+                      ? 'bg-[#1a2230] border-violet-400/40'
                       : 'bg-transparent border-transparent hover:bg-slate-800/40'
                   }`}
                 >
@@ -1830,7 +1893,7 @@ export default function App() {
                 setConfigMenuOpen(true);
                 setSidebarOpen(false);
               }}
-              className="text-xs text-amber-400 hover:text-amber-300 whitespace-nowrap shrink-0 cursor-pointer"
+              className="text-xs text-violet-300 hover:text-violet-200 whitespace-nowrap shrink-0 cursor-pointer"
             >
               Tu perfil
             </button>

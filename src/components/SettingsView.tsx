@@ -18,6 +18,7 @@ import {
 import type {
   AutodetectChatResponse,
   CharacterCard,
+  ChatMediaMode,
   ChatModelConfig,
   ImageGenConfig,
   ImageGenSource,
@@ -530,6 +531,29 @@ export function SettingsView({
     );
   });
 
+  // El selector se limita a lo que puede funcionar en esta VPS: Ollama local,
+  // OpenRouter y (solo con key) Gemini. Se ocultan tuneles muertos y duplicados.
+  const isSelectableChatPreset = (p: SavedChatMotorPreset): boolean => {
+    if (p.provider === 'gemini') return Boolean(serverInfo?.hasGeminiKey);
+    const host = (p.customBaseUrl || '').toLowerCase();
+    if (host.includes('trycloudflare.com') || host.includes('ngrok')) return false;
+    if (host.includes('127.0.0.1:11434') || host.includes('localhost:11434')) return true;
+    return host.includes('openrouter.ai');
+  };
+  const selectableChatPresets = motorPresets.chatPresets.filter(
+    isSelectableChatPreset
+  );
+
+  // Se ocultan presets con tuneles muertos, igual que en el selector de chat.
+  const isSelectableImagePreset = (p: SavedImageMotorPreset): boolean => {
+    const host = (p.endpointUrl || '').toLowerCase();
+    if (host.includes('trycloudflare.com') || host.includes('ngrok')) return false;
+    return true;
+  };
+  const selectableImagePresets = motorPresets.imagePresets.filter(
+    isSelectableImagePreset
+  );
+
   const matchedImagePreset = motorPresets.imagePresets.find(
     (p) =>
       p.source === imageConfig.source &&
@@ -689,7 +713,7 @@ export function SettingsView({
         <section className="rounded-xl border border-slate-800 bg-[#131922] p-6 space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
-              <Cpu className="w-4 h-4 text-amber-400" />
+              <Cpu className="w-4 h-4 text-violet-300" />
               <span>
                 {usingGemini
                   ? 'Modelo de Chat · Gemini Integrado'
@@ -735,10 +759,10 @@ export function SettingsView({
                   setModelDetectError(null);
                   setChatTestResult(null);
                 }}
-                className="flex-1 min-w-[220px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500"
+                className="flex-1 min-w-[220px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-violet-400"
               >
                 <option value="">Personalizado / Manual</option>
-                {motorPresets.chatPresets.map((p) => (
+                {selectableChatPresets.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.label}
                   </option>
@@ -769,12 +793,12 @@ export function SettingsView({
                   value={newChatPresetLabel}
                   onChange={(e) => setNewChatPresetLabel(e.target.value)}
                   placeholder="Nombre para guardar enlace/modelo actual (ej. Colab LLaMA 3.2)..."
-                  className="flex-1 min-w-[200px] rounded-lg bg-[#0d1117] border border-slate-800 px-2.5 py-1.5 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
+                  className="flex-1 min-w-[200px] rounded-lg bg-[#0d1117] border border-slate-800 px-2.5 py-1.5 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-violet-400"
                 />
                 <button
                   type="button"
                   onClick={handleSaveChatPreset}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-violet-400/40 bg-violet-400/10 text-violet-200 hover:bg-violet-400/20 cursor-pointer"
                 >
                   <BookmarkPlus className="w-3.5 h-3.5" />
                   <span>Guardar en selector</span>
@@ -790,7 +814,7 @@ export function SettingsView({
                   type="button"
                   onClick={() => void handleRunAutodetect()}
                   disabled={autodetectingModel || detectingModels || validatingModel}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-md bg-amber-500 text-slate-950 hover:bg-amber-400 disabled:opacity-50 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-md bg-violet-400 text-slate-950 hover:bg-violet-300 disabled:opacity-50 cursor-pointer"
                 >
                   {autodetectingModel ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -807,7 +831,7 @@ export function SettingsView({
                 onClick={handleUseLocalOllama}
                 className={`px-3 py-1.5 text-xs font-semibold rounded-md border cursor-pointer ${
                   !usingGemini && !usingOpenRouter
-                    ? 'bg-amber-500 text-slate-950 border-amber-400'
+                    ? 'bg-violet-400 text-slate-950 border-violet-300'
                     : 'bg-slate-800/80 border-slate-700 text-slate-200 hover:border-slate-500'
                 }`}
               >
@@ -818,8 +842,8 @@ export function SettingsView({
                 onClick={handleUseOpenRouterGemma}
                 className={`px-3 py-1.5 text-xs font-semibold rounded-md border cursor-pointer ${
                   usingOpenRouter
-                    ? 'bg-amber-500 text-slate-950 border-amber-400'
-                    : 'bg-amber-500/10 border-amber-500/40 text-amber-300 hover:bg-amber-500/20'
+                    ? 'bg-violet-400 text-slate-950 border-violet-300'
+                    : 'bg-violet-400/10 border-violet-400/40 text-violet-200 hover:bg-violet-400/20'
                 }`}
               >
                 Usar OpenRouter ({DEFAULT_OPENROUTER_MODEL})
@@ -851,7 +875,7 @@ export function SettingsView({
                   type="button"
                   onClick={() => void handleValidateOllamaModel()}
                   disabled={validatingModel || detectingModels || autodetectingModel}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border border-amber-500/50 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20 disabled:opacity-50 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border border-violet-400/50 bg-violet-400/10 text-violet-200 hover:bg-violet-400/20 disabled:opacity-50 cursor-pointer"
                 >
                   {validatingModel && <Loader2 className="w-3 h-3 animate-spin" />}
                   <span>Validar modelo (/api/tags)</span>
@@ -867,7 +891,7 @@ export function SettingsView({
                     ? modelValidation.alertSeverity === 'ok'
                       ? 'border-emerald-700/60 bg-emerald-950/30 text-emerald-200'
                       : modelValidation.alertSeverity === 'warning'
-                        ? 'border-amber-700/70 bg-amber-950/35 text-amber-200'
+                        ? 'border-violet-700/70 bg-violet-950/35 text-violet-200'
                         : 'border-red-800/80 bg-red-950/45 text-red-200'
                     : 'border-red-800/80 bg-red-950/45 text-red-200'
                 }`}
@@ -893,7 +917,7 @@ export function SettingsView({
                             onChangeChatConfig({ provider: 'custom', customModel: m });
                             void handleValidateOllamaModel(chatConfig.customBaseUrl, m);
                           }}
-                          className="px-2 py-0.5 text-[11px] font-mono-tabular rounded bg-amber-500 text-slate-950 font-semibold hover:bg-amber-400 cursor-pointer"
+                          className="px-2 py-0.5 text-[11px] font-mono-tabular rounded bg-violet-400 text-slate-950 font-semibold hover:bg-violet-300 cursor-pointer"
                         >
                           Usar {m}
                         </button>
@@ -995,7 +1019,7 @@ export function SettingsView({
                   className={`text-xs rounded-lg px-3 py-2 border ${
                     serverInfo?.hasGeminiKey
                       ? 'text-emerald-200 bg-emerald-950/30 border-emerald-700/60'
-                      : 'text-amber-300 bg-amber-950/30 border-amber-800/50'
+                      : 'text-violet-200 bg-violet-950/30 border-violet-800/50'
                   }`}
                 >
                   {serverInfo?.hasGeminiKey
@@ -1018,7 +1042,7 @@ export function SettingsView({
                             : 'gemini-4-hydrogen',
                       })
                     }
-                    className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
+                    className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
                   >
                     <option value="gemini-4-hydrogen">gemini-4-hydrogen</option>
                     <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite</option>
@@ -1034,7 +1058,7 @@ export function SettingsView({
                   className={`text-xs rounded-lg px-3 py-2 border ${
                     serverInfo?.hasOpenRouterKey
                       ? 'text-emerald-200 bg-emerald-950/30 border-emerald-700/60'
-                      : 'text-amber-300 bg-amber-950/30 border-amber-800/50'
+                      : 'text-violet-200 bg-violet-950/30 border-violet-800/50'
                   }`}
                 >
                   {serverInfo?.hasOpenRouterKey ? (
@@ -1072,7 +1096,7 @@ export function SettingsView({
                       })
                     }
                     placeholder="http://127.0.0.1:11434 o https://....trycloudflare.com"
-                    className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
+                    className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
                   />
                 </div>
 
@@ -1094,7 +1118,7 @@ export function SettingsView({
                         ? DEFAULT_OPENROUTER_MODEL
                         : serverInfo?.envCustomChatModel || serverInfo?.defaultCustomModel || 'llama3.2:3b'
                     }
-                    className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
+                    className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
                   />
                 </div>
               </div>
@@ -1111,7 +1135,7 @@ export function SettingsView({
                       }}
                       className={`px-2 py-1 text-[11px] font-mono-tabular rounded border cursor-pointer ${
                         chatConfig.provider === 'custom' && chatConfig.customModel === mName
-                          ? 'bg-amber-500 text-slate-950 border-amber-400 font-semibold'
+                          ? 'bg-violet-400 text-slate-950 border-violet-300 font-semibold'
                           : 'bg-[#0d1117] text-slate-300 border-slate-700 hover:border-slate-500'
                       }`}
                     >
@@ -1135,7 +1159,7 @@ export function SettingsView({
                       })
                     }
                     placeholder="roly-prosa-gema"
-                    className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
+                    className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
                   />
                 </div>
               )}
@@ -1158,7 +1182,7 @@ export function SettingsView({
                         }}
                         className={`px-2.5 py-1 text-xs font-mono-tabular rounded border cursor-pointer ${
                           chatConfig.customModel === m
-                            ? 'bg-amber-500 text-slate-950 border-amber-400 font-semibold'
+                            ? 'bg-violet-400 text-slate-950 border-violet-300 font-semibold'
                             : 'bg-[#0d1117] text-slate-300 border-slate-700 hover:border-slate-500'
                         }`}
                       >
@@ -1170,7 +1194,7 @@ export function SettingsView({
               )}
 
               {modelDetectError && (
-                <p className="text-xs text-amber-300">{modelDetectError}</p>
+                <p className="text-xs text-violet-200">{modelDetectError}</p>
               )}
             </>
 
@@ -1186,10 +1210,10 @@ export function SettingsView({
                   value={chatConfig.contextDepth}
                   onChange={(e) =>
                     onChangeChatConfig({
-                      contextDepth: Math.min(60, Math.max(4, Number(e.target.value) || 20)),
+                      contextDepth: Math.min(60, Math.max(4, Number(e.target.value) || 12)),
                     })
                   }
-                  className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
+                  className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
                 />
               </div>
 
@@ -1198,7 +1222,7 @@ export function SettingsView({
                   type="button"
                   onClick={() => void handleTestChatConnection()}
                   disabled={testingChat || validatingModel}
-                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-400 disabled:opacity-50 cursor-pointer"
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-violet-400 text-slate-950 hover:bg-violet-300 disabled:opacity-50 cursor-pointer"
                 >
                   {testingChat || validatingModel ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1243,13 +1267,13 @@ export function SettingsView({
                     customBaseUrl:
                       normalizeChatBaseUrl(chatConfig.customBaseUrl) ||
                       'http://127.0.0.1:11434',
-                    temperature: 0.85,
-                    maxTokens: 900,
+                    temperature: 0.75,
+                    maxTokens: 260,
                     globalSystemPrompt: CAMI_ROLEPLAY_SYSTEM_PROMPT,
                     postHistoryNote: CAMI_POST_HISTORY_NOTE,
                   })
                 }
-                className="px-2.5 py-1 text-xs font-medium rounded-md border border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 cursor-pointer"
+                className="px-2.5 py-1 text-xs font-medium rounded-md border border-violet-400/40 bg-violet-400/10 text-violet-200 hover:bg-violet-400/20 cursor-pointer"
               >
                 Aplicar System Prompt + Nota de Cami
               </button>
@@ -1260,7 +1284,7 @@ export function SettingsView({
                 onChangeChatConfig({ globalSystemPrompt: e.target.value })
               }
               rows={6}
-              className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
+              className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
             />
 
             <div>
@@ -1274,7 +1298,7 @@ export function SettingsView({
                 }
                 rows={3}
                 placeholder={CAMI_POST_HISTORY_NOTE}
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
+                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
               />
             </div>
           </div>
@@ -1289,13 +1313,22 @@ export function SettingsView({
               <span>GEMINI_API_KEY</span>
             </div>
             <div className="flex items-center gap-2">
-              <CheckCircle2
-                className={`w-3.5 h-3.5 ${
-                  serverInfo?.ollamaReachable ? 'text-emerald-400' : 'text-slate-500'
+              <span
+                className={`status-dot ${
+                  serverInfo?.ollamaReachable
+                    ? 'status-dot--ok'
+                    : serverInfo?.hasOpenRouterKey
+                      ? 'status-dot--warn'
+                      : 'status-dot--down'
                 }`}
+                aria-hidden="true"
               />
               <span>
-                OLLAMA/KAGGLE: {serverInfo?.ollamaReachable ? 'CONECTADO' : 'SIN CONEXIÓN'}
+                OLLAMA: {serverInfo?.ollamaReachable
+                  ? 'CONECTADO'
+                  : serverInfo?.hasOpenRouterKey
+                    ? 'DEGRADADO (fallback OpenRouter)'
+                    : 'SIN CONEXIÓN'}
               </span>
             </div>
             {serverInfo?.envCustomChatModel && (
@@ -1338,7 +1371,7 @@ export function SettingsView({
             </div>
             {serverInfo?.activePort && (
               <div className="flex items-center gap-2">
-                <CheckCircle2 className="w-3.5 h-3.5 text-amber-400" />
+                <CheckCircle2 className="w-3.5 h-3.5 text-violet-300" />
                 <span>
                   PUERTO: {serverInfo.activePort} · {serverInfo.buildMode || 'production'} ·{' '}
                   {serverInfo.buildTag || 'broadcast-v2'}
@@ -1352,7 +1385,7 @@ export function SettingsView({
         <section className="rounded-xl border border-slate-800 bg-[#131922] p-6 space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
-              <ImageIcon className="w-4 h-4 text-amber-400" />
+              <ImageIcon className="w-4 h-4 text-violet-300" />
               <span>Generación de Imágenes · Automatic1111 (Colab) / Gemini</span>
             </div>
             <button
@@ -1363,7 +1396,7 @@ export function SettingsView({
                   endpointUrl: imageConfig.endpointUrl,
                 })
               }
-              className="text-xs text-amber-400 hover:text-amber-300 cursor-pointer"
+              className="text-xs text-violet-300 hover:text-violet-200 cursor-pointer"
             >
               Restaurar preset realista (832×1216)
             </button>
@@ -1377,7 +1410,7 @@ export function SettingsView({
               <select
                 value={matchedImagePreset?.id || ''}
                 onChange={(e) => {
-                  const found = motorPresets.imagePresets.find(
+                  const found = selectableImagePresets.find(
                     (p) => p.id === e.target.value
                   );
                   if (!found) return;
@@ -1392,10 +1425,10 @@ export function SettingsView({
                   });
                   setImageTestResult(null);
                 }}
-                className="flex-1 min-w-[220px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500"
+                className="flex-1 min-w-[220px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-violet-400"
               >
                 <option value="">Personalizado / Manual</option>
-                {motorPresets.imagePresets.map((p) => (
+                {selectableImagePresets.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.label}
                   </option>
@@ -1426,12 +1459,12 @@ export function SettingsView({
                   value={newImagePresetLabel}
                   onChange={(e) => setNewImagePresetLabel(e.target.value)}
                   placeholder="Nombre para guardar enlace actual (ej. Colab RealVisXL)..."
-                  className="flex-1 min-w-[200px] rounded-lg bg-[#0d1117] border border-slate-800 px-2.5 py-1.5 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
+                  className="flex-1 min-w-[200px] rounded-lg bg-[#0d1117] border border-slate-800 px-2.5 py-1.5 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-violet-400"
                 />
                 <button
                   type="button"
                   onClick={handleSaveImagePreset}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-violet-400/40 bg-violet-400/10 text-violet-200 hover:bg-violet-400/20 cursor-pointer"
                 >
                   <BookmarkPlus className="w-3.5 h-3.5" />
                   <span>Guardar en selector</span>
@@ -1452,7 +1485,7 @@ export function SettingsView({
                     source: e.target.value as ImageGenSource,
                   })
                 }
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
+                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
               >
                 <option value="auto">Automático (Automatic1111 si hay URL, sino Gemini)</option>
                 <option value="automatic1111">Automatic1111 (Colab / Local /sdapi)</option>
@@ -1471,7 +1504,7 @@ export function SettingsView({
                   onChangeImageConfig({ endpointUrl: e.target.value })
                 }
                 placeholder="https://....trycloudflare.com o http://127.0.0.1:7860"
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
+                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
               />
             </div>
           </div>
@@ -1481,7 +1514,7 @@ export function SettingsView({
               type="button"
               disabled={testingImage}
               onClick={() => void handleTestAutomatic1111()}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-400 disabled:opacity-50 cursor-pointer"
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-violet-400 text-slate-950 hover:bg-violet-300 disabled:opacity-50 cursor-pointer"
             >
               {testingImage ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1530,7 +1563,7 @@ export function SettingsView({
                 onChange={(e) =>
                   onChangeImageConfig({ width: Number(e.target.value) || 832 })
                 }
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-2.5 py-1.5 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
+                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-2.5 py-1.5 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
               />
             </div>
             <div>
@@ -1546,7 +1579,7 @@ export function SettingsView({
                 onChange={(e) =>
                   onChangeImageConfig({ height: Number(e.target.value) || 1216 })
                 }
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-2.5 py-1.5 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
+                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-2.5 py-1.5 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
               />
             </div>
             <div>
@@ -1561,7 +1594,7 @@ export function SettingsView({
                 onChange={(e) =>
                   onChangeImageConfig({ steps: Number(e.target.value) || 28 })
                 }
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-2.5 py-1.5 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
+                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-2.5 py-1.5 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
               />
             </div>
             <div>
@@ -1577,7 +1610,7 @@ export function SettingsView({
                 onChange={(e) =>
                   onChangeImageConfig({ cfgScale: Number(e.target.value) || 6 })
                 }
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-2.5 py-1.5 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
+                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-2.5 py-1.5 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
               />
             </div>
             <div className="col-span-2 sm:col-span-1">
@@ -1591,7 +1624,7 @@ export function SettingsView({
                   onChangeImageConfig({ samplerName: e.target.value })
                 }
                 placeholder="DPM++ 2M Karras"
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-2.5 py-1.5 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
+                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-2.5 py-1.5 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
               />
             </div>
           </div>
@@ -1607,7 +1640,7 @@ export function SettingsView({
                 onChange={(e) =>
                   onChangeImageConfig({ stylePrompt: e.target.value })
                 }
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
+                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
               />
             </div>
             <div>
@@ -1620,15 +1653,66 @@ export function SettingsView({
                 onChange={(e) =>
                   onChangeImageConfig({ negativePrompt: e.target.value })
                 }
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
+                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
               />
+            </div>
+          </div>
+        </section>
+
+        {/* Medios del chat: imagen y video */}
+        <section className="rounded-xl border border-slate-800 bg-[#131922] p-6 space-y-5">
+          <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+            <Sparkles className="w-4 h-4 text-violet-300" />
+            <span>Medios en el chat · imagen y/o video</span>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                Qué generar cuando la escena lo pida
+              </label>
+              <select
+                value={chatConfig.mediaMode || 'image'}
+                onChange={(e) =>
+                  onChangeChatConfig({
+                    mediaMode: e.target.value as ChatMediaMode,
+                  })
+                }
+                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
+              >
+                <option value="off">Sin medios (solo texto y voz)</option>
+                <option value="image">Solo imagen (comportamiento actual)</option>
+                <option value="video">Solo video (AnimateDiff)</option>
+                <option value="both">Imagen y video en el mismo chat</option>
+              </select>
+              <p className="mt-1.5 text-[11px] text-slate-400">
+                Por defecto queda en "Solo imagen" para no cambiar el comportamiento actual.
+              </p>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                URL de video (Automatic1111 + AnimateDiff)
+              </label>
+              <input
+                type="url"
+                value={chatConfig.videoEndpointUrl || ''}
+                onChange={(e) =>
+                  onChangeChatConfig({ videoEndpointUrl: e.target.value })
+                }
+                placeholder="https://....trycloudflare.com o http://127.0.0.1:7860"
+                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
+              />
+              <p className="mt-1.5 text-[11px] text-slate-400">
+                Si queda vacía se usa la URL del servicio Kaggle "sd" registrado por el notebook.
+              </p>
             </div>
           </div>
         </section>
         {/* Chatterbox & Voice Setup */}
         <section className="rounded-xl border border-slate-800 bg-[#131922] p-6 space-y-5">
           <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
-            <Volume2 className="w-4 h-4 text-amber-400" />
+            <Volume2 className="w-4 h-4 text-violet-300" />
             <span>Motor de Voz (Chatterbox .wav + Voz Integrada)</span>
           </div>
 
@@ -1649,7 +1733,7 @@ export function SettingsView({
                     endpointUrl: found.endpointUrl,
                   });
                 }}
-                className="flex-1 min-w-[220px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500"
+                className="flex-1 min-w-[220px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-violet-400"
               >
                 <option value="">Personalizado / Manual</option>
                 {motorPresets.ttsPresets.map((p) => (
@@ -1683,12 +1767,12 @@ export function SettingsView({
                   value={newTtsPresetLabel}
                   onChange={(e) => setNewTtsPresetLabel(e.target.value)}
                   placeholder="Nombre para guardar enlace actual (ej. Chatterbox VPS)..."
-                  className="flex-1 min-w-[200px] rounded-lg bg-[#0d1117] border border-slate-800 px-2.5 py-1.5 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
+                  className="flex-1 min-w-[200px] rounded-lg bg-[#0d1117] border border-slate-800 px-2.5 py-1.5 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-violet-400"
                 />
                 <button
                   type="button"
                   onClick={handleSaveTtsPreset}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-violet-400/40 bg-violet-400/10 text-violet-200 hover:bg-violet-400/20 cursor-pointer"
                 >
                   <BookmarkPlus className="w-3.5 h-3.5" />
                   <span>Guardar en selector</span>
@@ -1724,17 +1808,17 @@ export function SettingsView({
               onClick={() =>
                 onChangeTtsConfig({
                   engineMode: 'chatterbox',
-                  endpointUrl: 'https://tts-delivery.onrender.com',
+                  endpointUrl: 'https://tts-delivery.onrender.com/v1/audio/speech',
                 })
               }
               className={`px-3 py-1.5 text-xs font-medium rounded-md border cursor-pointer ${
                 ttsConfig.engineMode === 'chatterbox' &&
                 ttsConfig.endpointUrl.includes('tts-delivery.onrender.com')
-                  ? 'border-amber-400 bg-amber-500 text-slate-950 font-semibold'
+                  ? 'border-violet-300 bg-violet-400 text-slate-950 font-semibold'
                   : 'border-slate-700 bg-slate-800/70 text-slate-200 hover:border-slate-600'
               }`}
             >
-              Usar Render (tts-delivery.onrender.com)
+              Usar Render (tts-delivery.onrender.com/v1/audio/speech)
             </button>
           </div>
 
@@ -1749,7 +1833,7 @@ export function SettingsView({
                   }
                   className={`px-2.5 py-1 text-xs font-mono-tabular rounded border cursor-pointer ${
                     ttsConfig.endpointUrl === u
-                      ? 'bg-amber-500 text-slate-950 border-amber-400 font-semibold'
+                      ? 'bg-violet-400 text-slate-950 border-violet-300 font-semibold'
                       : 'bg-[#0d1117] text-slate-300 border-slate-700 hover:border-slate-500'
                   }`}
                 >
@@ -1760,7 +1844,7 @@ export function SettingsView({
           )}
 
           {ttsDetectMsg && (
-            <p className="text-xs text-amber-300">{ttsDetectMsg}</p>
+            <p className="text-xs text-violet-200">{ttsDetectMsg}</p>
           )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -1779,10 +1863,10 @@ export function SettingsView({
                       | 'custom',
                   })
                 }
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
+                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
               >
                 <option value="chatterbox">
-                  Render / Chatterbox (tts-delivery.onrender.com)
+                  Render TTS (tts-delivery.onrender.com/v1/audio/speech)
                 </option>
                 <option value="elevenlabs">
                   ElevenLabs directo (API Key local)
@@ -1803,7 +1887,7 @@ export function SettingsView({
                     type="button"
                     onClick={() => void handleLoadElevenLabsVoices(true)}
                     disabled={loadingEleven}
-                    className="text-xs text-amber-400 hover:text-amber-300 disabled:opacity-50 cursor-pointer"
+                    className="text-xs text-violet-300 hover:text-violet-200 disabled:opacity-50 cursor-pointer"
                   >
                     {loadingEleven ? 'Cargando...' : 'Actualizar voces'}
                   </button>
@@ -1832,9 +1916,9 @@ export function SettingsView({
                   }
                   placeholder={
                     serverInfo?.chatterboxUrlConfigured ||
-                    'https://tts-delivery.onrender.com (o http://127.0.0.1:8004)'
+                    'https://tts-delivery.onrender.com/v1/audio/speech (o http://127.0.0.1:8004)'
                   }
-                  className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
+                  className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-violet-400"
                 />
               </div>
             )}
@@ -1855,7 +1939,7 @@ export function SettingsView({
                       | 'strip_asterisks',
                   })
                 }
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
+                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
               >
                 <option value="strip_asterisks">
                   Quitar *acciones* (leer narración y diálogo)
@@ -1874,7 +1958,7 @@ export function SettingsView({
                 onChange={(e) =>
                   onChangeTtsConfig({ defaultVoiceId: e.target.value })
                 }
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
+                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
               >
                 {renderVoices.length > 0 && (
                   <optgroup label="Render · Chatterbox / Replicate (Clonadas)">
@@ -1912,7 +1996,7 @@ export function SettingsView({
               onChange={(e) =>
                 onChangeTtsConfig({ fallbackToGemini: e.target.checked })
               }
-              className="accent-amber-500 w-4 h-4"
+              className="accent-violet-400 w-4 h-4"
             />
             <span>
               Si Chatterbox no está encendido o falta CHATTERBOX_URL, usar automáticamente la voz integrada de Gemini como respaldo.
@@ -1930,13 +2014,13 @@ export function SettingsView({
                 type="text"
                 value={testPhrase}
                 onChange={(e) => setTestPhrase(e.target.value)}
-                className="flex-1 rounded-lg bg-[#0d1117] border border-slate-700/80 px-3.5 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
+                className="flex-1 rounded-lg bg-[#0d1117] border border-slate-700/80 px-3.5 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
               />
               <button
                 type="button"
                 onClick={() => void handleRunTtsTest()}
                 disabled={testingTts || !testPhrase.trim()}
-                className="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-400 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-violet-400 text-slate-950 hover:bg-violet-300 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 {testingTts ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1972,14 +2056,14 @@ export function SettingsView({
         <section className="rounded-xl border border-slate-800 bg-[#131922] p-6 space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
-              <FileJson className="w-4 h-4 text-amber-400" />
+              <FileJson className="w-4 h-4 text-violet-300" />
               <span>Un solo archivo para rellenar y cargar todo</span>
             </div>
 
             <a
               href="/mundo-unificado.json"
               download="mundo-unificado.json"
-              className="text-xs text-amber-400 hover:text-amber-300"
+              className="text-xs text-violet-300 hover:text-violet-200"
             >
               Descargar plantilla limpia
             </a>
@@ -1989,7 +2073,7 @@ export function SettingsView({
             <button
               type="button"
               onClick={onExportUnifiedJson}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-400 cursor-pointer"
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-violet-400 text-slate-950 hover:bg-violet-300 cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
               <span>Descargar todo en 1 JSON</span>
@@ -2068,7 +2152,7 @@ export function SettingsView({
               <button
                 type="button"
                 onClick={() => setJsonDraft(unifiedJsonPreview)}
-                className="text-xs text-slate-400 hover:text-amber-300 cursor-pointer"
+                className="text-xs text-slate-400 hover:text-violet-200 cursor-pointer"
               >
                 Cargar JSON actual para editar
               </button>
@@ -2078,14 +2162,14 @@ export function SettingsView({
               onChange={(e) => setJsonDraft(e.target.value)}
               rows={6}
               placeholder='Pega aquí el contenido de mundo-unificado.json...'
-              className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs font-mono-tabular text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
+              className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs font-mono-tabular text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-violet-400"
             />
             <div className="flex justify-end">
               <button
                 type="button"
                 disabled={!jsonDraft.trim()}
                 onClick={handleApplyPastedJson}
-                className="px-4 py-2 text-xs font-semibold rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-400 disabled:opacity-40 cursor-pointer"
+                className="px-4 py-2 text-xs font-semibold rounded-lg bg-violet-400 text-slate-950 hover:bg-violet-300 disabled:opacity-40 cursor-pointer"
               >
                 Aplicar JSON pegado
               </button>

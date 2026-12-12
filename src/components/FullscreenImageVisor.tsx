@@ -227,7 +227,7 @@ export function FullscreenImageVisor({
               onClose();
               onAction();
             }}
-            className="px-4 py-2 text-xs font-semibold rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-400 cursor-pointer"
+            className="px-4 py-2 text-xs font-semibold rounded-lg bg-violet-400 text-slate-950 hover:bg-violet-300 cursor-pointer"
           >
             {actionLabel}
           </button>

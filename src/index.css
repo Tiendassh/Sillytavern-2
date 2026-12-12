@@ -6,13 +6,35 @@
     --font-display: 'Outfit', system-ui, sans-serif;
     --font-sans: 'Plus Jakarta Sans', system-ui, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+
+    /* Paleta base del panel (mantiene la estética oscura ya existente) */
+    --surface-0: #0a0a0c;
+    --surface-1: #0d1117;
+    --surface-2: #131922;
+    --border-subtle: rgba(148, 163, 184, 0.18);
+    --border-strong: rgba(148, 163, 184, 0.32);
+    /* Acento principal lila (reemplaza el ambar historico) */
+    --accent: #a78bfa;
+    --accent-violet: #a78bfa;
+    --accent-violet-soft: #c4b5fd;
+    --accent-soft: rgba(167, 139, 250, 0.16);
+    --text-primary: #f2f2f2;
+    --text-muted: #94a3b8;
+    --shadow-panel: 0 18px 50px rgba(0, 0, 0, 0.45);
+
+    /* Estado del servicio: verde = ok, lila = intermedio, rojo = caido.
+       El amarillo se elimino del panel; el estado intermedio usa lila. */
+    --status-ok: #34d399;
+    --status-warn: #c4b5fd;
+    --status-lila: #c4b5fd;
+    --status-down: #f87171;
   }
 
   html,
   body,
   #root {
     height: 100%;
-    background-color: #0a0a0c;
+    background-color: var(--surface-0);
     color: #f2f2f2;
     font-family: var(--font-sans);
     overscroll-behavior-y: contain;
@@ -88,5 +110,91 @@
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(245, 158, 11, 0.45);
+  background: rgba(167, 139, 250, 0.55);
+}
+
+
+/* ---------------------------------------------------------------------------
+   Capa visual concreta (no rediseño): superficies, vidrio y estados.
+   Aplicable de forma incremental sobre las clases Tailwind existentes.
+--------------------------------------------------------------------------- */
+
+.panel-surface {
+  background: linear-gradient(
+    180deg,
+    rgba(19, 25, 34, 0.92),
+    rgba(13, 17, 23, 0.96)
+  );
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-panel);
+}
+
+.glass-panel {
+  background: rgba(13, 17, 23, 0.66);
+  border: 1px solid var(--border-subtle);
+  backdrop-filter: blur(14px) saturate(120%);
+  -webkit-backdrop-filter: blur(14px) saturate(120%);
+}
+
+.accent-ring:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.status-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex: none;
+  background: var(--text-muted);
+  box-shadow: 0 0 0 3px rgba(148, 163, 184, 0.12);
+}
+
+.status-dot--ok {
+  background: var(--status-ok);
+  box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.16);
+}
+
+.status-dot--warn {
+  background: var(--status-warn);
+  box-shadow: 0 0 0 3px rgba(196, 181, 253, 0.18);
+}
+
+/* Utilidad para avisos/badges lilas con contraste AA sobre superficie oscura. */
+.badge-violet {
+  background: rgba(167, 139, 250, 0.14);
+  border: 1px solid rgba(167, 139, 250, 0.42);
+  color: #ddd6fe;
+}
+
+.status-dot--down {
+  background: var(--status-down);
+  box-shadow: 0 0 0 3px rgba(248, 113, 113, 0.16);
+}
+
+/* Telegram Mini App y móviles: respetar notch y barras del sistema. */
+.app-safe-area {
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+@media (max-width: 640px) {
+  .panel-surface,
+  .glass-panel {
+    border-radius: 14px;
+  }
+
+  .glass-panel {
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+  }
+
+  /* Evita que los selectores y campos anchos rompan el layout en Telegram. */
+  select,
+  input[type='text'],
+  input[type='number'],
+  textarea {
+    max-width: 100%;
+  }
 }

@@ -76,6 +76,9 @@ export interface EmotionalReading {
 
 export type PhotoTriggerKind = 'explicit' | 'new_place' | 'milestone' | 'random';
 
+/** Modo de medios del chat: sin medios, solo imagen, solo video o ambos. */
+export type ChatMediaMode = 'off' | 'image' | 'video' | 'both';
+
 export interface SceneState {
   version: 1;
   characterId: string;
@@ -103,11 +106,22 @@ export interface PhotoMessageData {
   aspectRatio: '3:4';
 }
 
+export interface VideoMessageData {
+  media_id: string;
+  url: string;
+  caption?: string;
+  tags: string[];
+  trigger: PhotoTriggerKind;
+  seed?: number;
+  mime: string;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
-  type?: 'text' | 'photo';
+  type?: 'text' | 'photo' | 'video';
   photo?: PhotoMessageData;
+  video?: VideoMessageData;
   swipes: string[];
   swipeIndex: number;
   timestamp: number;
@@ -142,6 +156,10 @@ export interface ChatModelConfig {
   globalSystemPrompt: string;
   postHistoryNote?: string;
   photoRandomChance?: number;
+  /** Default 'image' para conservar el comportamiento actual. */
+  mediaMode?: ChatMediaMode;
+  /** Endpoint de Automatic1111 + AnimateDiff para video. Vacio = servicio Kaggle 'sd'. */
+  videoEndpointUrl?: string;
 }
 
 export interface WavVoiceAsset {

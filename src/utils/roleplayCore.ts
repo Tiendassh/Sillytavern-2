@@ -802,6 +802,8 @@ export const NON_AGGRESSIVE_ROLEPLAY_RULES = `[REGLAS DE ESTILO Y RITMO — OBLI
 - Si la intensidad es 1 o 2, prioriza gestos y silencios sobre diálogo.
 - Si {{user}} escribe muy poco, responde corto. Espeja su largo sin superarlo por más del doble.
 - Máximo un giro nuevo cada cuatro turnos.
+- Anti-repetición: no copies palabras, frases ni la estructura del turno anterior. Si una idea ya se dijo, cambiala o callate.
+- Nunca escribas líneas de {{user}} ni continúes el diálogo por él.
 - Si envías una foto en la escena, jamás narres ni menciones que la estás generando; simplemente sigue la escena natural.`;
 
 export function buildTurnPacingConstraint(

@@ -49,18 +49,101 @@ const DATA_DIR = path.resolve(process.cwd(), 'data');
 const VOICES_DIR = path.resolve(DATA_DIR, 'voices');
 const AVATARS_DIR = path.resolve(DATA_DIR, 'avatars');
 const PHOTOS_DIR = path.resolve(DATA_DIR, 'photos');
+const VIDEOS_DIR = path.resolve(DATA_DIR, 'videos');
 const TELEGRAM_DATA_DIR = path.resolve(DATA_DIR, 'telegram');
 const WORKSPACE_FILE = path.resolve(DATA_DIR, 'workspace.json');
 const SETTINGS_FILE = path.resolve(DATA_DIR, 'settings.json');
 const OLLAMA_CONFIG_FILE = path.resolve(DATA_DIR, 'ollama-config.json');
 const USER_PROFILE_FILE = path.resolve(DATA_DIR, 'user-profile.json');
 const SCENE_STATE_FILE = path.resolve(DATA_DIR, 'scene-state.json');
+const KAGGLE_SERVICES_FILE = path.resolve(DATA_DIR, 'kaggle-services.json');
 
 function ensureDataDirs(): void {
   fs.mkdirSync(VOICES_DIR, { recursive: true });
   fs.mkdirSync(AVATARS_DIR, { recursive: true });
   fs.mkdirSync(PHOTOS_DIR, { recursive: true });
+  fs.mkdirSync(VIDEOS_DIR, { recursive: true });
   fs.mkdirSync(TELEGRAM_DATA_DIR, { recursive: true });
+}
+
+
+/* ---------------------------------------------------------------------------
+   Registro de servicios Kaggle (puente SD / generador / completador).
+   Los notebooks anuncian su tunel con POST /api/kaggle/register.
+--------------------------------------------------------------------------- */
+
+type KaggleServiceName = 'sd' | 'generator' | 'completer';
+
+interface KaggleServiceRecord {
+  service: KaggleServiceName;
+  url: string;
+  models: string[];
+  updatedAt: string;
+}
+
+const KAGGLE_SERVICE_NAMES: KaggleServiceName[] = ['sd', 'generator', 'completer'];
+
+function isKaggleServiceName(value: unknown): value is KaggleServiceName {
+  return (
+    typeof value === 'string' &&
+    (KAGGLE_SERVICE_NAMES as string[]).includes(value)
+  );
+}
+
+function readKaggleServices(): Record<string, KaggleServiceRecord> {
+  try {
+    if (!fs.existsSync(KAGGLE_SERVICES_FILE)) return {};
+    const parsed = JSON.parse(fs.readFileSync(KAGGLE_SERVICES_FILE, 'utf-8')) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, KaggleServiceRecord> = {};
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!isKaggleServiceName(key)) continue;
+      if (!value || typeof value !== 'object') continue;
+      const rec = value as Partial<KaggleServiceRecord>;
+      if (typeof rec.url !== 'string' || !rec.url.trim()) continue;
+      out[key] = {
+        service: key,
+        url: rec.url.trim(),
+        models: Array.isArray(rec.models)
+          ? rec.models.filter((m): m is string => typeof m === 'string').slice(0, 50)
+          : [],
+        updatedAt:
+          typeof rec.updatedAt === 'string' ? rec.updatedAt : new Date(0).toISOString(),
+      };
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function writeKaggleServices(data: Record<string, KaggleServiceRecord>): void {
+  ensureDataDirs();
+  const tmp = `${KAGGLE_SERVICES_FILE}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf-8');
+  fs.renameSync(tmp, KAGGLE_SERVICES_FILE);
+}
+
+/** URL registrada para un servicio, o cadena vacia si no hay registro valido. */
+function getRegisteredKaggleUrl(service: KaggleServiceName): string {
+  const rec = readKaggleServices()[service];
+  return rec && rec.url ? rec.url : '';
+}
+
+/**
+ * Valida x-bridge-key contra BRIDGE_API_KEY.
+ * Si BRIDGE_API_KEY no esta seteada, el endpoint queda abierto (documentado).
+ */
+function bridgeKeyAllowed(req: Request, res: Response): boolean {
+  const expected = (process.env.BRIDGE_API_KEY || '').trim();
+  if (!expected) return true;
+  const provided = (req.header('x-bridge-key') || '').trim();
+  if (provided === expected) return true;
+  res.status(401).json({
+    error:
+      'Clave de puente invalida o ausente. Enviá la cabecera x-bridge-key con el valor de BRIDGE_API_KEY.',
+  });
+  return false;
 }
 
 function sanitizeAvatarFilename(raw: string): string {
@@ -202,7 +285,18 @@ function buildTunnelHeaders(extra: Record<string, string> = {}): Record<string, 
   };
 }
 
-const DEFAULT_RENDER_TTS_URL = 'https://tts-delivery.onrender.com';
+const DEFAULT_RENDER_TTS_URL = 'https://tts-delivery.onrender.com/v1/audio/speech';
+
+/**
+ * Deriva la raíz del servicio de render/TTS a partir de una URL que puede venir
+ * como base, /v1/audio/speech, /api/tts, /tts, /synthesize o /api/voices.
+ * El servicio real expone /api/health, /api/voices y /v1/audio/speech sobre la raíz.
+ */
+function ttsServerRoot(rawUrl: string): string {
+  return normalizeHttpUrl(rawUrl)
+    .replace(/\/+$/, '')
+    .replace(/\/(v1\/audio\/speech|api\/tts|api\/voices|tts|synthesize)$/i, '');
+}
 
 function getConfiguredChatterboxUrl(): string {
   const explicit = normalizeHttpUrl(process.env.CHATTERBOX_URL || '');
@@ -791,10 +885,7 @@ async function synthesizeChatterboxSpeech(params: {
     baseStr.endsWith('/tts') ||
     baseStr.endsWith('/api/tts') ||
     baseStr.endsWith('/synthesize');
-  const serverRoot = baseStr.replace(
-    /\/(v1\/audio\/speech|api\/tts|tts|synthesize)$/i,
-    ''
-  );
+  const serverRoot = ttsServerRoot(baseStr);
 
   // Native support for Chatterbox TTS Server v2.x (devnen/Chatterbox-TTS-Server)
   let detectedChatterboxV2 = false;
@@ -1569,7 +1660,7 @@ function buildSystemInstruction(
 
   if (compactForLocalLlm) {
     parts.push(
-      `Eres ${charName}. Hablas con ${userName} en una conversación de ficción privada en español. Mantente siempre en personaje, responde con calidez y naturalidad usando *acciones* y "diálogo".`
+      `Eres ${charName}. Hablas con ${userName} en una conversación de ficción privada en español. Mantente siempre en personaje, responde en 1 o 2 párrafos cortos (40-90 palabras) usando *acciones* y "diálogo". Anti-repetición: no repitas palabras, frases ni estructuras del turno anterior; si no hay nada nuevo, responde más corto. Nunca escribas por ${userName}.`
     );
     if (body.character?.description?.trim()) {
       parts.push(
@@ -1942,19 +2033,27 @@ async function handleCustomChat(
   const topP = clampNum(body.top_p, 0, 1, 0.9);
   const topK = clampNum(body.top_k, 0, 200, 40, true);
   const minP = clampNum(body.min_p, 0, 1, 0.05);
-  const repeatPenalty = clampNum(body.repeat_penalty, 0.8, 2.0, 1.12);
+  const repeatPenalty = clampNum(body.repeat_penalty, 0.8, 2.0, 1.15);
   const repeatLastN = clampNum(body.repeat_last_n, 0, 2048, 256, true);
-  const numCtx = clampNum(body.num_ctx, 512, 32768, 3072, true);
+  const numCtx = clampNum(body.num_ctx, 512, 32768, 2048, true);
   const seed = clampNum(body.seed, -1, 2147483647, -1, true);
-  const stopList = Array.isArray(body.stop)
+  const requestedStops = Array.isArray(body.stop)
     ? body.stop.filter((s): s is string => typeof s === 'string' && s.length > 0)
     : [];
+  // Topes anti-bucle: si el cliente no manda stops, cortamos cuando el modelo
+  // intenta escribir un turno del usuario o encadena lineas vacias.
+  const stopList = requestedStops.length > 0 ? requestedStops : ['\nUsuario:', '\n{{user}}:'];
 
   const isSmallLocalModel =
     isNativeOllamaChat &&
     /1b|1\.5b|2b|3b|tiny|mini|llama3\.2/i.test(modelName);
-  const effectiveNumCtx = isSmallLocalModel ? Math.min(numCtx, 1536) : numCtx;
-  const effectiveMaxTokens = isSmallLocalModel ? Math.max(maxTokens, 260) : maxTokens;
+  const effectiveNumCtx = isSmallLocalModel ? Math.min(numCtx, 2048) : numCtx;
+  const effectiveMaxTokens = isSmallLocalModel
+    ? Math.min(Math.max(maxTokens, 160), 320)
+    : maxTokens;
+  const effectiveRepeatPenalty = isSmallLocalModel
+    ? Math.max(repeatPenalty, 1.15)
+    : repeatPenalty;
 
   const buildRequestPayload = (includePreset: boolean) =>
     isNativeOllamaChat
@@ -1968,7 +2067,7 @@ async function handleCustomChat(
             top_p: topP,
             top_k: topK,
             min_p: minP,
-            repeat_penalty: repeatPenalty,
+            repeat_penalty: effectiveRepeatPenalty,
             repeat_last_n: repeatLastN,
             num_ctx: effectiveNumCtx,
             num_predict: effectiveMaxTokens,
@@ -2048,7 +2147,7 @@ async function handleCustomChat(
               top_p: topP,
               top_k: topK,
               min_p: minP,
-              repeat_penalty: repeatPenalty,
+              repeat_penalty: effectiveRepeatPenalty,
               repeat_last_n: repeatLastN,
               num_ctx: effectiveNumCtx,
               num_predict: effectiveMaxTokens,
@@ -2390,7 +2489,9 @@ async function startServer(): Promise<void> {
   ensureDataDirs();
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '25mb' }));
+    // La configuracion ya se normaliza y deduplica; 2 MB alcanza de sobra para
+  // settings, workspace y mensajes, y evita picos de memoria en una VPS de 2 GB.
+  app.use(express.json({ limit: '2mb' }));
 
   const configuredOrigins = new Set(
     (process.env.ALLOWED_ORIGINS || '*')
@@ -2689,6 +2790,37 @@ async function startServer(): Promise<void> {
     }
   });
 
+  // Normaliza el payload de settings: evita listas de presets duplicadas o
+  // gigantes (bug de crecimiento exponencial) y descarta entradas inválidas.
+  const normalizeSettingsPayload = (input: unknown): Record<string, unknown> | null => {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
+    const source: Record<string, unknown> = { ...(input as Record<string, unknown>) };
+    const presets = source.motorPresets;
+    if (presets && typeof presets === 'object' && !Array.isArray(presets)) {
+      const raw = presets as Record<string, unknown>;
+      const cleanList = (value: unknown): unknown[] => {
+        if (!Array.isArray(value)) return [];
+        const seen = new Set<string>();
+        const out: unknown[] = [];
+        for (const item of value) {
+          if (!item || typeof item !== 'object') continue;
+          const id = (item as { id?: unknown }).id;
+          if (typeof id !== 'string' || !id || seen.has(id)) continue;
+          seen.add(id);
+          out.push(item);
+          if (out.length >= 500) break;
+        }
+        return out;
+      };
+      source.motorPresets = {
+        chatPresets: cleanList(raw.chatPresets),
+        imagePresets: cleanList(raw.imagePresets),
+        ttsPresets: cleanList(raw.ttsPresets),
+      };
+    }
+    return source;
+  };
+
   app.get('/api/settings', (_req: Request, res: Response) => {
     try {
       const { settingsFile } = getScopedFiles(
@@ -2699,7 +2831,12 @@ async function startServer(): Promise<void> {
         return;
       }
       const raw = fs.readFileSync(settingsFile, 'utf-8');
-      res.json({ settings: JSON.parse(raw) });
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      const nested =
+        parsed && typeof parsed === 'object' && parsed.settings && typeof parsed.settings === 'object'
+          ? (parsed.settings as Record<string, unknown>)
+          : parsed;
+      res.json({ settings: normalizeSettingsPayload(nested) });
     } catch {
       res.json({ settings: null });
     }
@@ -2712,11 +2849,14 @@ async function startServer(): Promise<void> {
         res.locals.telegramUserId as number | undefined
       );
       const body = req.body;
-      if (!body || typeof body !== 'object') {
+      const normalized = normalizeSettingsPayload(
+        body && typeof body === 'object' && body.settings ? body.settings : body
+      );
+      if (!normalized) {
         res.status(400).json({ error: 'Configuración inválida.' });
         return;
       }
-      fs.writeFileSync(settingsFile, JSON.stringify(body, null, 2), 'utf-8');
+      fs.writeFileSync(settingsFile, JSON.stringify(normalized, null, 2), 'utf-8');
       res.json({ ok: true });
     } catch (err) {
       res.status(500).json({
@@ -2822,6 +2962,113 @@ async function startServer(): Promise<void> {
     }
   });
 
+  // Registro de servicios Kaggle: los notebooks anuncian su tunel al abrirse.
+  app.post('/api/kaggle/register', (req: Request, res: Response) => {
+    if (!bridgeKeyAllowed(req, res)) return;
+    try {
+      const body = (req.body || {}) as {
+        service?: unknown;
+        url?: unknown;
+        models?: unknown;
+      };
+      if (!isKaggleServiceName(body.service)) {
+        res.status(400).json({
+          error: 'Servicio invalido. Usá "sd", "generator" o "completer".',
+        });
+        return;
+      }
+      const rawUrl = typeof body.url === 'string' ? body.url.trim() : '';
+      if (!rawUrl) {
+        res.status(400).json({ error: 'Falta la URL del servicio Kaggle.' });
+        return;
+      }
+      const normalized = normalizeHttpUrl(rawUrl);
+      let parsed: URL;
+      try {
+        parsed = new URL(normalized);
+      } catch {
+        res.status(400).json({ error: 'La URL del servicio Kaggle no es valida.' });
+        return;
+      }
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        res.status(400).json({ error: 'La URL debe ser http:// o https://.' });
+        return;
+      }
+      if (normalized.length > 500) {
+        res.status(400).json({ error: 'La URL del servicio es demasiado larga.' });
+        return;
+      }
+      const models = Array.isArray(body.models)
+        ? body.models
+            .filter((m): m is string => typeof m === 'string')
+            .map((m) => m.trim())
+            .filter(Boolean)
+            .slice(0, 50)
+        : [];
+      const services = readKaggleServices();
+      const record: KaggleServiceRecord = {
+        service: body.service,
+        url: normalized.replace(/\/+$/, ''),
+        models,
+        updatedAt: new Date().toISOString(),
+      };
+      services[body.service] = record;
+      writeKaggleServices(services);
+      res.json({ ok: true, service: record });
+    } catch (err) {
+      res.status(500).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'No se pudo registrar el servicio Kaggle.',
+      });
+    }
+  });
+
+  app.get('/api/kaggle/services', (_req: Request, res: Response) => {
+    try {
+      const services = Object.values(readKaggleServices()).sort((a, b) =>
+        a.service.localeCompare(b.service)
+      );
+      res.json({ services });
+    } catch (err) {
+      res.status(500).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'No se pudieron listar los servicios Kaggle.',
+      });
+    }
+  });
+
+  app.delete('/api/kaggle/services/:service', (req: Request, res: Response) => {
+    if (!bridgeKeyAllowed(req, res)) return;
+    try {
+      const service = req.params.service;
+      if (!isKaggleServiceName(service)) {
+        res.status(400).json({
+          error: 'Servicio invalido. Usá "sd", "generator" o "completer".',
+        });
+        return;
+      }
+      const services = readKaggleServices();
+      if (!services[service]) {
+        res.status(404).json({ error: 'Ese servicio no estaba registrado.' });
+        return;
+      }
+      delete services[service];
+      writeKaggleServices(services);
+      res.json({ ok: true, removed: service });
+    } catch (err) {
+      res.status(500).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'No se pudo borrar el servicio Kaggle.',
+      });
+    }
+  });
+
   // Block 5: Character photo serving & generation (aspect 3:4, low-res, 8-turn cooldown)
   app.get('/api/photos/file/:filename', (req: Request, res: Response) => {
     const rawName = path.basename((req.params.filename || '').trim());
@@ -2854,6 +3101,7 @@ async function startServer(): Promise<void> {
       const rawEndpoint = (
         body.endpointUrl?.trim() ||
         process.env.IMAGE_ENDPOINT_URL?.trim() ||
+        getRegisteredKaggleUrl('sd') ||
         ''
       ).trim();
 
@@ -3022,6 +3270,7 @@ async function startServer(): Promise<void> {
       const configuredImageUrl = (
         reqImgCfg.endpointUrl?.trim() ||
         process.env.IMAGE_ENDPOINT_URL?.trim() ||
+        getRegisteredKaggleUrl('sd') ||
         ''
       ).trim();
 
@@ -3227,6 +3476,300 @@ async function startServer(): Promise<void> {
     }
   });
 
+  // Video generation (Automatic1111 + AnimateDiff). Proxy acotado para 2 GB.
+  app.post('/api/video/generate', async (req: Request, res: Response) => {
+    try {
+      const body = (req.body || {}) as {
+        character?: Partial<CharacterCard>;
+        sceneState?: Partial<SceneState>;
+        trigger?: PhotoTriggerKind;
+        prompt?: string;
+        videoEndpointUrl?: string;
+        imageConfig?: Partial<ImageGenConfig>;
+        initImageBase64?: string;
+        video?: {
+          width?: number;
+          height?: number;
+          frames?: number;
+          fps?: number;
+          steps?: number;
+          cfgScale?: number;
+          negativePrompt?: string;
+          seed?: number;
+          scriptArgs?: unknown;
+        };
+      };
+
+      const rawEndpoint = (
+        body.videoEndpointUrl?.trim() ||
+        process.env.VIDEO_ENDPOINT_URL?.trim() ||
+        body.imageConfig?.endpointUrl?.trim() ||
+        getRegisteredKaggleUrl('sd') ||
+        ''
+      ).trim();
+
+      if (!rawEndpoint) {
+        res.status(400).json({
+          ok: false,
+          error:
+            'No hay endpoint de video configurado. Cargá la URL de Automatic1111 + AnimateDiff en Configuración → Medios, o registrá el servicio Kaggle "sd" con POST /api/kaggle/register.',
+        });
+        return;
+      }
+
+      const char = (body.character || {}) as CharacterCard;
+      const scene = migrateSceneState(body.sceneState, char);
+      const allowedTriggers = new Set<PhotoTriggerKind>([
+        'explicit',
+        'new_place',
+        'milestone',
+        'random',
+      ]);
+      const trigger: PhotoTriggerKind =
+        body.trigger && allowedTriggers.has(body.trigger) ? body.trigger : 'explicit';
+
+      const built = buildCharacterPhotoPrompt({
+        character: {
+          ...char,
+          name: char.name?.trim() || 'Personaje',
+        } as CharacterCard,
+        sceneState: scene,
+        trigger,
+      });
+
+      const basePrompt = (body.prompt || built.prompt || '').trim();
+      if (!basePrompt) {
+        res.status(400).json({
+          ok: false,
+          error: 'Falta el prompt o el personaje para generar el video.',
+        });
+        return;
+      }
+      const prompt = `${basePrompt}, subtle natural motion, cinematic, loop`;
+      const negativePrompt = (
+        body.video?.negativePrompt ||
+        body.imageConfig?.negativePrompt ||
+        'static frame, jitter, flicker, extra fingers, deformed hands, watermark, text'
+      ).trim();
+
+      const safeWidth = Math.min(1024, Math.max(256, Number(body.video?.width) || 576));
+      const safeHeight = Math.min(1536, Math.max(256, Number(body.video?.height) || 1024));
+      const safeFrames = Math.min(64, Math.max(8, Number(body.video?.frames) || 16));
+      const safeFps = Math.min(24, Math.max(4, Number(body.video?.fps) || 8));
+      const safeSteps = Math.min(50, Math.max(4, Number(body.video?.steps) || 20));
+      const safeCfg = Math.min(20, Math.max(1, Number(body.video?.cfgScale) || 6));
+      const safeSeed = Number.isFinite(Number(body.video?.seed))
+        ? Number(body.video?.seed)
+        : built.seed;
+      const scriptArgs = Array.isArray(body.video?.scriptArgs)
+        ? body.video!.scriptArgs.slice(0, 24)
+        : [true, '', safeFrames, safeFps];
+
+      const validated = await validateExternalUrl(
+        normalizeHttpUrl(rawEndpoint),
+        process.env.VIDEO_ENDPOINT_URL?.trim()
+      );
+      const isTunnel = isTunnelHost(validated.hostname);
+      const root = validated
+        .toString()
+        .replace(/\/+$/, '')
+        .replace(/\/sdapi\/v1\/(txt2img|img2img)$/i, '');
+
+      const initImage =
+        typeof body.initImageBase64 === 'string'
+          ? body.initImageBase64.replace(/^data:[^;]+;base64,/, '')
+          : '';
+      const useImg2Img = initImage.length > 100;
+      if (initImage.length > 2_500_000) {
+        res.status(413).json({
+          ok: false,
+          error: 'La imagen inicial supera el límite de 2 MB permitido para img2img.',
+        });
+        return;
+      }
+      const targetUrl = `${root}/sdapi/v1/${useImg2Img ? 'img2img' : 'txt2img'}`;
+
+      const payload: Record<string, unknown> = {
+        prompt,
+        negative_prompt: negativePrompt,
+        width: safeWidth,
+        height: safeHeight,
+        steps: safeSteps,
+        cfg_scale: safeCfg,
+        sampler_name: (body.imageConfig?.samplerName || 'DPM++ 2M Karras').trim(),
+        seed: safeSeed,
+        script_name: 'animatediff',
+        script_args: scriptArgs,
+        ...(useImg2Img
+          ? {
+              init_images: [initImage],
+              denoising_strength: 0.55,
+            }
+          : {}),
+      };
+
+      let sdRes: globalThis.Response;
+      try {
+        sdRes = await fetch(targetUrl, {
+          method: 'POST',
+          headers: buildTunnelHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(180000),
+        });
+      } catch (fetchErr) {
+        const msg = fetchErr instanceof Error ? fetchErr.message : String(fetchErr);
+        if (/TimeoutError|AbortError|timed out/i.test(msg)) {
+          res.status(504).json({
+            ok: false,
+            error:
+              'La generación de video superó los 180 segundos. Bajá frames/steps o reintentá cuando el modelo esté cargado.',
+          });
+          return;
+        }
+        if (isTunnel && /ENOTFOUND|EAI_AGAIN|fetch failed/i.test(msg)) {
+          res.status(502).json({
+            ok: false,
+            error: `El túnel de video (${validated.hostname}) expiró o se cerró. Actualizá la URL o volvé a registrar el servicio Kaggle.`,
+          });
+          return;
+        }
+        throw fetchErr;
+      }
+
+      if (sdRes.status === 502 && isTunnel) {
+        res.status(502).json({
+          ok: false,
+          error:
+            'El túnel Cloudflare devolvió 502: Automatic1111 con AnimateDiff todavía está iniciando o no escucha con --api.',
+        });
+        return;
+      }
+      if (sdRes.status === 530 && isTunnel) {
+        res.status(502).json({
+          ok: false,
+          error:
+            'El túnel de Google Colab / Cloudflare expiró (HTTP 530). Generá una URL nueva y registrala.',
+        });
+        return;
+      }
+      if (!sdRes.ok) {
+        const detail = await sdRes.text().catch(() => '');
+        res.status(502).json({
+          ok: false,
+          error: `Automatic1111 devolvió HTTP ${sdRes.status}${detail ? `: ${detail.slice(0, 180)}` : '.'}`,
+        });
+        return;
+      }
+
+      const declaredLength = Number(sdRes.headers.get('content-length') || 0);
+      if (declaredLength > 48_000_000) {
+        res.status(502).json({
+          ok: false,
+          error: 'La respuesta de video supera el límite de 48 MB del panel.',
+        });
+        return;
+      }
+
+      const sdData = (await sdRes.json()) as {
+        images?: string[];
+        video?: string;
+        gif?: string;
+        info?: string;
+      };
+      const rawMedia = sdData.video || sdData.gif || sdData.images?.[0] || '';
+      if (!rawMedia) {
+        res.status(502).json({
+          ok: false,
+          error: 'AnimateDiff no devolvió ningún archivo de video.',
+        });
+        return;
+      }
+
+      const dataUrlMatch = rawMedia.match(/^data:([^;]+);base64,(.*)$/s);
+      const mime = (dataUrlMatch?.[1] || '').toLowerCase();
+      const base64 = (dataUrlMatch?.[2] || rawMedia).replace(/\s+/g, '');
+      const videoBuffer = Buffer.from(base64, 'base64');
+      if (!videoBuffer.length || videoBuffer.length > 48_000_000) {
+        res.status(502).json({
+          ok: false,
+          error: 'El video recibido está vacío o supera el límite de 48 MB.',
+        });
+        return;
+      }
+
+      let ext = '.mp4';
+      if (mime.includes('gif')) ext = '.gif';
+      else if (mime.includes('webm')) ext = '.webm';
+      else if (mime.includes('webp')) ext = '.webp';
+      else if (mime.includes('png')) ext = '.png';
+      else if (mime.includes('jpeg') || mime.includes('jpg')) ext = '.jpg';
+      else if (mime.startsWith('video/')) ext = '.mp4';
+
+      if (ext === '.png' || ext === '.jpg') {
+        res.status(502).json({
+          ok: false,
+          error:
+            'AnimateDiff devolvió una imagen fija en lugar de un video. Verificá el formato de salida del notebook (mp4/gif/webp) y el modelo AnimateDiff.',
+        });
+        return;
+      }
+
+      ensureDataDirs();
+      const mediaId = `video_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+      const filename = `${mediaId}${ext}`;
+      const fullPath = path.resolve(VIDEOS_DIR, filename);
+      if (!fullPath.startsWith(VIDEOS_DIR + path.sep)) {
+        throw new Error('Ruta de archivo de video inválida.');
+      }
+      fs.writeFileSync(fullPath, videoBuffer);
+
+      res.json({
+        ok: true,
+        engineUsed: useImg2Img ? 'automatic1111-img2img-animatediff' : 'automatic1111-txt2img-animatediff',
+        video: {
+          media_id: mediaId,
+          url: `/api/videos/file/${encodeURIComponent(filename)}`,
+          caption: built.caption || '',
+          tags: built.tags,
+          trigger,
+          seed: safeSeed,
+          mime: ext === '.gif' ? 'image/gif' : ext === '.webm' ? 'video/webm' : 'video/mp4',
+        },
+      });
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'No se pudo generar el video.';
+      res.status(502).json({ ok: false, error: msg });
+    }
+  });
+
+  app.get('/api/videos/file/:filename', (req: Request, res: Response) => {
+    const rawName = path.basename((req.params.filename || '').trim());
+    if (!/^[a-z0-9_-]+\.(mp4|webm|gif|webp)$/i.test(rawName)) {
+      res.status(400).json({ error: 'Nombre de video inválido.' });
+      return;
+    }
+    const fullPath = path.resolve(VIDEOS_DIR, rawName);
+    if (!fullPath.startsWith(VIDEOS_DIR + path.sep)) {
+      res.status(403).json({ error: 'Ruta de video prohibida.' });
+      return;
+    }
+    if (!fs.existsSync(fullPath)) {
+      res.status(404).json({ error: 'Video no encontrado.' });
+      return;
+    }
+    const lower = rawName.toLowerCase();
+    const mime = lower.endsWith('.mp4')
+      ? 'video/mp4'
+      : lower.endsWith('.webm')
+        ? 'video/webm'
+        : lower.endsWith('.gif')
+          ? 'image/gif'
+          : 'image/webp';
+    res.setHeader('Content-Type', mime);
+    res.sendFile(fullPath);
+  });
+
   // Chatterbox WAV voice reference library
   app.get('/api/wav-voices', (_req: Request, res: Response) => {
     try {
@@ -3418,7 +3961,7 @@ async function startServer(): Promise<void> {
     await Promise.all(
       candidates.map(async (rawUrl) => {
         const clean = rawUrl.replace(/\/+$/, '');
-        const root = clean.replace(/\/(v1\/audio\/speech|api\/tts|tts)$/i, '');
+        const root = ttsServerRoot(clean);
         for (const probePath of ['/health', '/docs', '/v1/models', '/']) {
           try {
             const resp = await fetch(`${root}${probePath}`, {
@@ -3478,10 +4021,7 @@ async function startServer(): Promise<void> {
         normalizeHttpUrl(rawTarget),
         getConfiguredChatterboxUrl()
       );
-      const serverRoot = validated
-        .toString()
-        .replace(/\/+$/, '')
-        .replace(/\/(v1\/audio\/speech|api\/tts|tts|synthesize)$/i, '');
+      const serverRoot = ttsServerRoot(validated.toString());
       const [healthRes, voicesRes] = await Promise.all([
         fetch(`${serverRoot}/api/health`, { signal: AbortSignal.timeout(8000) }).catch(() => null),
         fetch(`${serverRoot}/api/voices`, { signal: AbortSignal.timeout(8000) }).catch(() => null),
@@ -3505,18 +4045,17 @@ async function startServer(): Promise<void> {
           } | null)
         : null;
       const allVoices = Array.isArray(voicesData?.voices) ? voicesData.voices : [];
-      const clonedVoices = allVoices.filter(
-        (v) => Boolean(v.sampleAudioUrl) || v.cloningEngine === 'chatterbox'
-      );
       res.json({
         configured: Boolean(health?.chatterboxConfigured),
         chatterboxBackend: health?.chatterboxBackend || 'unknown',
         elevenlabsConfigured: Boolean(health?.elevenlabsConfigured),
-        voices: clonedVoices.map((v) => ({
+        voices: allVoices.map((v) => ({
           id: v.id || '',
           name: v.name || v.id || '',
-          category: v.category || 'cloned',
-          cloningEngine: v.cloningEngine || 'chatterbox',
+          category: v.category || 'base',
+          cloningEngine:
+            v.cloningEngine ||
+            (Boolean(v.sampleAudioUrl) ? 'chatterbox' : 'base'),
         })),
       });
     } catch (err) {
@@ -5531,7 +6070,7 @@ async function startServer(): Promise<void> {
         }
       }
 
-      if (rawEndpoint !== DEFAULT_RENDER_TTS_URL) {
+      if (ttsServerRoot(rawEndpoint) !== ttsServerRoot(DEFAULT_RENDER_TTS_URL)) {
         try {
           const renderFallback = await synthesizeChatterboxSpeech({
             endpointUrl: DEFAULT_RENDER_TTS_URL,
