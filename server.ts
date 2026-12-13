@@ -160,6 +160,32 @@ function sanitizeWavFilename(raw: string): string {
   return `${clean || 'voz'}.wav`;
 }
 
+// Resuelve el archivo .wav en disco tolerando mayusculas y el nombre ya
+// normalizado. Un .wav copiado por SCP como "Karo.wav" antes quedaba
+// inaccesible porque la ruta lo pasaba a minusculas.
+function resolveWavPath(rawName: string): string | null {
+  const requested = path.basename((rawName || '').trim());
+  if (!requested) return null;
+  ensureDataDirs();
+
+  const exact = path.join(VOICES_DIR, requested);
+  if (fs.existsSync(exact)) return exact;
+
+  const sanitized = path.join(VOICES_DIR, sanitizeWavFilename(requested));
+  if (fs.existsSync(sanitized)) return sanitized;
+
+  const wanted = requested.toLowerCase();
+  const wantedNoExt = wanted.replace(/\.wav$/, '');
+  for (const entry of fs.readdirSync(VOICES_DIR, { withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const name = entry.name.toLowerCase();
+    if (name === wanted || name.replace(/\.wav$/, '') === wantedNoExt) {
+      return path.join(VOICES_DIR, entry.name);
+    }
+  }
+  return null;
+}
+
 function listWavVoices(): Array<{
   filename: string;
   sizeBytes: number;
@@ -587,21 +613,14 @@ function resolveVoiceWavAsset(voiceWavFile?: string): {
   if (!voiceWavFile?.trim()) {
     return { wavBuffer: null, wavName: '', mtimeMs: 0 };
   }
-  const requested = path.basename(voiceWavFile.trim());
-  const safeName = sanitizeWavFilename(voiceWavFile);
-  const candidates = [safeName, requested].filter(
-    (name, idx, arr) => Boolean(name) && arr.indexOf(name) === idx
-  );
-  for (const name of candidates) {
-    const full = path.join(VOICES_DIR, name);
-    if (fs.existsSync(full) && fs.statSync(full).isFile()) {
-      const stat = fs.statSync(full);
-      return {
-        wavBuffer: fs.readFileSync(full),
-        wavName: name,
-        mtimeMs: Math.round(stat.mtimeMs),
-      };
-    }
+  const resolved = resolveWavPath(voiceWavFile);
+  if (resolved) {
+    const stat = fs.statSync(resolved);
+    return {
+      wavBuffer: fs.readFileSync(resolved),
+      wavName: path.basename(resolved),
+      mtimeMs: Math.round(stat.mtimeMs),
+    };
   }
   return { wavBuffer: null, wavName: '', mtimeMs: 0 };
 }
@@ -1906,6 +1925,53 @@ async function handleGeminiChat(
   }
 }
 
+// Algunos modelos locales (plantillas de Ollama mal cerradas) devuelven el
+// encabezado del turno como parte del texto: "assistant", "User:", "system:".
+// Se recorta al inicio de la respuesta, incluso si llega partido entre chunks.
+const LEADING_ROLE_PREFIX = /^\s*(?:assistant|system|usuario|user)\s*[:>]?\s*/i;
+
+// Prefijos parciales posibles: mientras el texto acumulado coincida con uno de
+// estos, hay que retenerlo (el prefijo puede venir partido entre chunks).
+const ROLE_PREFIX_CANDIDATES = new Set<string>();
+for (const word of ['assistant', 'system', 'usuario', 'user']) {
+  for (let i = 1; i <= word.length; i += 1) ROLE_PREFIX_CANDIDATES.add(word.slice(0, i));
+}
+
+function makeRolePrefixStripper() {
+  let decided = false;
+  let pending = '';
+
+  return {
+    // Devuelve el texto listo para emitir ('' si todavía hay que esperar).
+    push(chunk: string): string {
+      if (decided) return chunk;
+      pending += chunk;
+      const trimmed = pending.trimStart();
+      // Si el texto acumulado todavía podría ser el comienzo del prefijo, esperamos.
+      // Si todavía podría ser el prefijo completo (incluso si ya coincidió
+      // entero), esperamos un chunk más: recién con lo siguiente sabemos si
+      // venía "assistant\n\n" o "assistant:".
+      const maybePrefix = ROLE_PREFIX_CANDIDATES.has(trimmed.toLowerCase());
+      if (maybePrefix) return '';
+      // El prefijo completo llegó entero en este chunk: si lo que sigue empieza
+      // una y otra vez por el encabezado, no decidimos todavía con este solo.
+      if (/^(?:assistant|system|usuario|user)$/i.test(trimmed)) return '';
+      if (trimmed.length < 3 && !/[\n"*¿¡]/.test(trimmed)) return '';
+      decided = true;
+      const out = pending.replace(LEADING_ROLE_PREFIX, '');
+      pending = '';
+      return out;
+    },
+    // Vuelca lo que quedó retenido al cerrar el stream.
+    flush(): string {
+      const out = decided ? pending : pending.replace(LEADING_ROLE_PREFIX, '');
+      pending = '';
+      decided = true;
+      return out;
+    },
+  };
+}
+
 async function handleCustomChat(
   res: Response,
   body: ChatRequestBody,
@@ -2348,6 +2414,8 @@ async function handleCustomChat(
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
 
+    const roleStripper = makeRolePrefixStripper();
+
     if (contentType.includes('application/json')) {
       const data = (await upstream.json()) as {
         choices?: Array<{ message?: { content?: string }; text?: string }>;
@@ -2360,8 +2428,9 @@ async function handleCustomChat(
         data.message?.content ||
         data.response ||
         '';
-      if (text) {
-        writeSseEvent(res, { token: text });
+      const cleanText = text ? text.replace(LEADING_ROLE_PREFIX, '') : '';
+      if (cleanText) {
+        writeSseEvent(res, { token: cleanText });
       } else {
         writeSseEvent(res, {
           error: `El modelo "${modelName}" devolvió una respuesta vacía.`,
@@ -2423,8 +2492,11 @@ async function handleCustomChat(
             parsed.response ??
             '';
           if (token) {
-            receivedTokens += 1;
-            writeSseEvent(res, { token });
+            const cleanToken = roleStripper.push(token);
+            if (cleanToken) {
+              receivedTokens += 1;
+              writeSseEvent(res, { token: cleanToken });
+            }
           }
         } catch {
           // Ignore keepalive chunks
@@ -2455,13 +2527,22 @@ async function handleCustomChat(
             parsedTail.response ??
             '';
           if (tailToken) {
-            receivedTokens += 1;
-            writeSseEvent(res, { token: tailToken });
+            const cleanTail = roleStripper.push(tailToken);
+            if (cleanTail) {
+              receivedTokens += 1;
+              writeSseEvent(res, { token: cleanTail });
+            }
           }
         } catch {
           // ignore trailing partial chunk
         }
       }
+    }
+
+    const leftover = roleStripper.flush();
+    if (leftover) {
+      receivedTokens += 1;
+      writeSseEvent(res, { token: leftover });
     }
 
     if (receivedTokens === 0) {
@@ -3819,9 +3900,8 @@ async function startServer(): Promise<void> {
   });
 
   app.get('/api/wav-voices/file/:filename', (req: Request, res: Response) => {
-    const filename = sanitizeWavFilename(req.params.filename || '');
-    const fullPath = path.join(VOICES_DIR, filename);
-    if (!fs.existsSync(fullPath)) {
+    const fullPath = resolveWavPath(req.params.filename || '');
+    if (!fullPath) {
       res.status(404).json({ error: 'Archivo .wav no encontrado.' });
       return;
     }
@@ -3830,10 +3910,13 @@ async function startServer(): Promise<void> {
   });
 
   app.delete('/api/wav-voices/:filename', (req: Request, res: Response) => {
-    const filename = sanitizeWavFilename(req.params.filename || '');
-    const fullPath = path.join(VOICES_DIR, filename);
-    if (fs.existsSync(fullPath)) {
-      fs.unlinkSync(fullPath);
+    const fullPath = resolveWavPath(req.params.filename || '');
+    if (fullPath) {
+      try {
+        fs.unlinkSync(fullPath);
+      } catch {
+        // Ignorar si ya no existe
+      }
     }
     res.json({ ok: true });
   });
