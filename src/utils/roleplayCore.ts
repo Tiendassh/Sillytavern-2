@@ -1080,7 +1080,7 @@ export function serializeChatMessageForModel(
 }
 
 export const OPENROUTER_API_BASE_URL = 'https://openrouter.ai/api/v1';
-export const DEFAULT_OPENROUTER_MODEL = 'google/gemma-4-31b-it:free';
+export const DEFAULT_OPENROUTER_MODEL = 'nvidia/nemotron-3-ultra-550b-a55b:free';
 
 export function isOpenRouterEndpoint(rawUrl: string): boolean {
   const clean = (rawUrl || '').trim().toLowerCase();
