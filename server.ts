@@ -2203,7 +2203,7 @@ async function handleCustomChat(
       method: 'POST',
       headers,
       body: JSON.stringify(buildRequestPayload(true)),
-      signal: AbortSignal.timeout(45000),
+      signal: AbortSignal.timeout(90000),
     });
 
     const extractUpstreamErrMsg = (raw: string, status = 500): string =>
@@ -2308,7 +2308,7 @@ async function handleCustomChat(
               method: 'POST',
               headers,
               body: JSON.stringify(buildPayloadForModel(autoMatch, false)),
-              signal: AbortSignal.timeout(45000),
+              signal: AbortSignal.timeout(90000),
             });
           } else if (installed.length > 0) {
             const msg = `⚠️ El modelo "${modelName}" no existe en /api/tags de Ollama (${originRoot}). Modelos disponibles: ${installed.join(', ')}.`;
@@ -2374,7 +2374,7 @@ async function handleCustomChat(
               ...(stopList.length > 0 ? { stop: stopList } : {}),
               stream: true,
             }),
-            signal: AbortSignal.timeout(45000),
+            signal: AbortSignal.timeout(90000),
           });
           if (retryOpenAi.ok) {
             modelName = openAiModelToSend;
