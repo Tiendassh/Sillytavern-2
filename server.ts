@@ -1294,7 +1294,15 @@ async function synthesizeChatterboxSpeech(params: {
                   `Render está usando chatterboxBackend="self_hosted" con CHATTERBOX_API_URL inalcanzable ("${detail}"). Borra CHATTERBOX_API_URL en Render para que active el módulo de Replicate.`
                 );
               }
-              throw cbErr;
+              // Clon propio (.wav): no disimular el error, el usuario pidió ESA voz.
+              if (wavBuffer && wavName) throw cbErr;
+              // Voz base sin clon: Render tiene el modulo de Replicate caido
+              // (p.ej. "The requested resource could not be found"). En vez de
+              // devolver 502, seguimos al sintetizador /api/tts/single.
+              console.warn(
+                '[TTS][VozSur] Chatterbox no disponible, se usa /api/tts/single:',
+                detail
+              );
             }
           }
         }
