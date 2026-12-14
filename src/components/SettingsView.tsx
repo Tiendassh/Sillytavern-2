@@ -1669,9 +1669,9 @@ export function SettingsView({
 
           {!mediaAvailable && (
             <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
-              Medios no disponibles: sin saldo en OpenRouter. Los botones «Mandame una foto»,
-              «Grabame un video» y «Generar avatar en video» quedan ocultos en el chat hasta que
-              cargues créditos y el proveedor vuelva a estar operativo.
+              Medios no disponibles: {mediaStatus?.reason || 'el proveedor no responde.'} Los botones
+              «Mandame una foto» y «Grabame un video» quedan ocultos en el chat hasta que el motor
+              vuelva a estar operativo.
             </div>
           )}
 
@@ -1697,6 +1697,28 @@ export function SettingsView({
                 El modo automático decide si además se generan medios solos durante la conversación.
                 Los botones manuales del chat aparecen solo cuando el proveedor de medios está
                 operativo (flag de GET /api/media/status).
+              </p>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                Motor de medios (imagen / video)
+              </label>
+              <select
+                value={chatConfig.mediaProvider || 'local'}
+                onChange={(e) =>
+                  onChangeChatConfig({
+                    mediaProvider: e.target.value as 'openrouter' | 'legacy' | 'local',
+                  })
+                }
+                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
+              >
+                <option value="local">Local en esta VPS · SD-Turbo + ffmpeg (sin costo)</option>
+                <option value="openrouter">OpenRouter (nube, paga por imagen)</option>
+                <option value="legacy">Legacy · endpoint Automatic1111</option>
+              </select>
+              <p className="mt-1.5 text-[11px] text-slate-400">
+                «Local» usa SD-Turbo 512x512 a 4 pasos (~35 s) y video por slideshow ffmpeg
+                (&lt;1 s). No consulta saldo de OpenRouter.
               </p>
             </div>
 

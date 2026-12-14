@@ -50,6 +50,9 @@ const VOICES_DIR = path.resolve(DATA_DIR, 'voices');
 const AVATARS_DIR = path.resolve(DATA_DIR, 'avatars');
 const PHOTOS_DIR = path.resolve(DATA_DIR, 'photos');
 const VIDEOS_DIR = path.resolve(DATA_DIR, 'videos');
+// Adaptador de medios locales (SD-Turbo + ffmpeg) en la misma VPS.
+const LOCAL_MEDIA_BASE = (process.env.LOCAL_MEDIA_URL || 'http://127.0.0.1:8022').replace(/\/+$/, '');
+const LOCAL_MEDIA_TIMEOUT_MS = 600_000;
 const TELEGRAM_DATA_DIR = path.resolve(DATA_DIR, 'telegram');
 const WORKSPACE_FILE = path.resolve(DATA_DIR, 'workspace.json');
 const SETTINGS_FILE = path.resolve(DATA_DIR, 'settings.json');
@@ -4125,6 +4128,55 @@ async function startServer(): Promise<void> {
 
   // GET /api/media/status — diagnóstico del proveedor de medios.
   app.get('/api/media/status', async (_req: Request, res: Response) => {
+    // Proveedor 'local': solo se consulta el adaptador de la VPS (sin OpenRouter
+    // ni saldo). Si el adaptador responde, imagen y video quedan disponibles.
+    let configuredProvider = 'openrouter';
+    try {
+      const { settingsFile } = getScopedFiles(
+        res.locals.telegramUserId as number | undefined
+      );
+      if (fs.existsSync(settingsFile)) {
+        const parsed = JSON.parse(fs.readFileSync(settingsFile, 'utf-8'));
+        const nested =
+          parsed && typeof parsed === 'object' && parsed.settings && typeof parsed.settings === 'object'
+            ? parsed.settings
+            : parsed;
+        const value = nested?.chatConfig?.mediaProvider;
+        if (typeof value === 'string' && value.trim()) configuredProvider = value.trim();
+      }
+    } catch {
+      configuredProvider = 'openrouter';
+    }
+    if (configuredProvider === 'local') {
+      let localHealth: any = null;
+      try {
+        const probe = await fetch(`${LOCAL_MEDIA_BASE}/health`, {
+          signal: AbortSignal.timeout(4000),
+        });
+        if (probe.ok) localHealth = await probe.json().catch(() => null);
+      } catch {
+        localHealth = null;
+      }
+      const imageOk = Boolean(localHealth?.image);
+      const videoOk = Boolean(localHealth?.video);
+      const available = imageOk;
+      res.json({
+        ok: available,
+        available,
+        provider: 'local',
+        hasKey: true,
+        keyOk: imageOk,
+        balanceUsd: null,
+        canGenerateImage: imageOk,
+        canGenerateVideo: imageOk && videoOk,
+        imageModel: 'SD-Turbo local (512x512, 4 pasos, ~35 s)',
+        videoModel: 'Slideshow ffmpeg local (5 s, <1 s de render)',
+        reason: available
+          ? 'Motor local listo: SD-Turbo para imagen y ffmpeg para video.'
+          : 'El adaptador local no responde en 127.0.0.1:8022 (systemctl status local-media).',
+      });
+      return;
+    }
     const hasKey = isOpenRouterMediaAvailable();
     let balanceUsd: number | null = null;
     let keyOk = false;
@@ -4190,7 +4242,7 @@ async function startServer(): Promise<void> {
       trigger?: PhotoTriggerKind;
       mode?: 'scene' | 'portrait';
       imageConfig?: Partial<ImageGenConfig>;
-      mediaProvider?: 'openrouter' | 'legacy';
+      mediaProvider?: 'openrouter' | 'legacy' | 'local';
       openrouterImageModel?: string;
       promptProfile?: string;
       mediaStyle?: string;
@@ -4199,6 +4251,105 @@ async function startServer(): Promise<void> {
       aspectRatio?: string;
     };
 
+    if (body.mediaProvider === 'local') {
+      try {
+        const char = (body.character || {}) as CharacterCard;
+        const mode = body.mode === 'portrait' ? 'portrait' : 'scene';
+        const scene = migrateSceneState(body.sceneState, char);
+        const allowedLocalTriggers = new Set<PhotoTriggerKind>([
+          'explicit',
+          'new_place',
+          'milestone',
+          'random',
+        ]);
+        const localTrigger: PhotoTriggerKind =
+          body.trigger && allowedLocalTriggers.has(body.trigger) ? body.trigger : 'explicit';
+        const style = resolveMediaStyle({
+          profileId: body.promptProfile,
+          mediaStyle: body.mediaStyle,
+          fallback: body.imageConfig?.stylePrompt,
+        });
+        let subject = (body.prompt || '').trim();
+        let caption = '';
+        if (!subject) {
+          const built = buildCharacterPhotoPrompt({
+            character: char,
+            sceneState: scene,
+            trigger: localTrigger,
+          });
+          subject = built.prompt;
+          caption = built.caption || '';
+        }
+        if (mode === 'portrait') {
+          const description = (typeof char.description === 'string' ? char.description : '')
+            .replace(/\{\{char\}\}/gi, char.name || '')
+            .replace(/\{\{user\}\}/gi, '')
+            .trim()
+            .slice(0, 220);
+          subject = [
+            `close-up portrait of ${char.name || 'the character'}`,
+            description || 'natural expressive face',
+            'head and shoulders, looking at camera, natural expression',
+          ]
+            .filter(Boolean)
+            .join(', ');
+        }
+        const finalPrompt = [style, subject, mediaRails()].filter(Boolean).join(', ');
+        const isPortrait = mode === 'portrait';
+        const width = isPortrait ? 512 : 512;
+        const height = isPortrait ? 512 : 640;
+        const startedAt = Date.now();
+        const localRes = await fetch(`${LOCAL_MEDIA_BASE}/api/image/generate`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            prompt: finalPrompt,
+            negative_prompt: body.imageConfig?.negativePrompt || '',
+            width,
+            height,
+            steps: 4,
+          }),
+          signal: AbortSignal.timeout(LOCAL_MEDIA_TIMEOUT_MS),
+        });
+        const localJson: any = await localRes.json().catch(() => null);
+        if (!localRes.ok || !localJson?.ok || !localJson?.url) {
+          res.status(502).json({
+            ok: false,
+            error:
+              (localJson && (localJson.error || localJson.detail)) ||
+              `El motor local de imagen falló (HTTP ${localRes.status}).`,
+          });
+          return;
+        }
+        const filename = String(localJson.filename || path.basename(String(localJson.url)));
+        const mediaId = filename.replace(/\.[a-z0-9]+$/i, '');
+        res.json({
+          ok: true,
+          engineUsed: 'local',
+          model: 'sd-turbo',
+          latencyMs: Date.now() - startedAt,
+          costUsd: 0,
+          photo: {
+            media_id: mediaId,
+            url: `/api/photos/file/${encodeURIComponent(filename)}`,
+            caption: caption || undefined,
+            tags: ['local', mode],
+            trigger: localTrigger,
+            aspectRatio: isPortrait ? '1:1' : '4:5',
+            model: 'sd-turbo',
+          },
+        });
+      } catch (err) {
+        res.status(502).json({
+          ok: false,
+          error:
+            err instanceof Error
+              ? `No se pudo generar la imagen local: ${err.message}`
+              : 'No se pudo generar la imagen con el motor local.',
+        });
+      }
+      return;
+    }
     if ((body.mediaProvider || 'openrouter') === 'legacy') {
       res.status(409).json({
         ok: false,
@@ -4354,7 +4505,7 @@ async function startServer(): Promise<void> {
   // deja pasar el pedido al handler Automatic1111/AnimateDiff de más abajo.
   app.post('/api/video/generate', async (req: Request, res: Response, next: NextFunction) => {
     const body = (req.body || {}) as {
-      mediaProvider?: 'openrouter' | 'legacy';
+      mediaProvider?: 'openrouter' | 'legacy' | 'local';
       provider?: 'openrouter' | 'legacy';
       prompt?: string;
       character?: Partial<CharacterCard>;
@@ -4374,6 +4525,90 @@ async function startServer(): Promise<void> {
     };
 
     const requestedProvider = (body.mediaProvider || body.provider || '').trim();
+    if (requestedProvider === 'local') {
+      try {
+        const char = (body.character || {}) as CharacterCard;
+        const scene = migrateSceneState(body.sceneState, char);
+        const style = resolveMediaStyle({
+          profileId: body.promptProfile,
+          mediaStyle: body.mediaStyle,
+          fallback: body.imageConfig?.stylePrompt,
+        });
+        let subject = (body.prompt || '').trim();
+        if (!subject) {
+          const built = buildCharacterPhotoPrompt({
+            character: char,
+            sceneState: scene,
+            trigger: 'explicit',
+          });
+          subject = built.prompt;
+        }
+        const finalPrompt = [style, subject, mediaRails()].filter(Boolean).join(', ');
+        const startedAt = Date.now();
+        const imgRes = await fetch(`${LOCAL_MEDIA_BASE}/api/image/generate`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ prompt: finalPrompt, width: 512, height: 640, steps: 4 }),
+          signal: AbortSignal.timeout(LOCAL_MEDIA_TIMEOUT_MS),
+        });
+        const imgJson: any = await imgRes.json().catch(() => null);
+        if (!imgRes.ok || !imgJson?.ok || !imgJson?.url) {
+          res.status(502).json({
+            ok: false,
+            error:
+              (imgJson && (imgJson.error || imgJson.detail)) ||
+              `El motor local de imagen falló (HTTP ${imgRes.status}).`,
+          });
+          return;
+        }
+        const seconds = Math.max(3, Math.min(10, Number(body.duration) || 5));
+        const vidRes = await fetch(`${LOCAL_MEDIA_BASE}/api/video/slideshow`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            image_url: String(imgJson.url),
+            seconds,
+            zoom: 1.15,
+            prompt: finalPrompt,
+          }),
+          signal: AbortSignal.timeout(120_000),
+        });
+        const vidJson: any = await vidRes.json().catch(() => null);
+        if (!vidRes.ok || !vidJson?.ok || !vidJson?.url) {
+          res.status(502).json({
+            ok: false,
+            error:
+              (vidJson && (vidJson.error || vidJson.detail)) ||
+              `El motor local de video falló (HTTP ${vidRes.status}).`,
+          });
+          return;
+        }
+        const filename = String(vidJson.filename || path.basename(String(vidJson.url)));
+        res.json({
+          ok: true,
+          engineUsed: 'local-slideshow',
+          latencyMs: Date.now() - startedAt,
+          costUsd: 0,
+          video: {
+            media_id: filename.replace(/\.[a-z0-9]+$/i, ''),
+            url: `/api/videos/file/${encodeURIComponent(filename)}`,
+            mime: 'video/mp4',
+            caption: 'video local (Ken Burns)',
+            duration: seconds,
+            model: 'ffmpeg-zoompan',
+          },
+        });
+      } catch (err) {
+        res.status(502).json({
+          ok: false,
+          error:
+            err instanceof Error
+              ? `No se pudo generar el video local: ${err.message}`
+              : 'No se pudo generar el video local.',
+        });
+      }
+      return;
+    }
     // Con clave de OpenRouter presente, el default es OpenRouter. Solo se cae al
     // camino Automatic1111/AnimateDiff si el cliente pide 'legacy' explícito.
     const legacyRequested =

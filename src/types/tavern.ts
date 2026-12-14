@@ -80,7 +80,7 @@ export type PhotoTriggerKind = 'explicit' | 'new_place' | 'milestone' | 'random'
 export type ChatMediaMode = 'off' | 'image' | 'video' | 'both';
 
 /** Proveedor de medios: OpenRouter (nuevo) o Automatic1111/AnimateDiff (legacy). */
-export type MediaProvider = 'openrouter' | 'legacy';
+export type MediaProvider = 'openrouter' | 'legacy' | 'local';
 
 export interface PromptProfile {
   id: string;

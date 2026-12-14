@@ -1176,7 +1176,7 @@ export default function App() {
         const mediaTrigger = triggerEval.trigger;
 
         if (wantsImage) {
-          const autoOpenRouter = (effectiveChat.mediaProvider || 'openrouter') === 'openrouter';
+          const autoOpenRouter = (effectiveChat.mediaProvider || 'openrouter') !== 'legacy';
           const autoProfile = promptProfiles?.profiles?.find(
             (profile) => profile.id === effectiveChat.promptProfile
           );
@@ -1226,7 +1226,7 @@ export default function App() {
 
         // El video automático queda solo para el camino legacy (AnimateDiff):
         // por OpenRouter el clip se pide a mano desde el menú del chat.
-        if (wantsVideo && (effectiveChat.mediaProvider || 'openrouter') === 'legacy') {
+        if (wantsVideo && (effectiveChat.mediaProvider || 'openrouter') !== 'openrouter') {
           void apiFetch('/api/video/generate', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -1305,7 +1305,7 @@ export default function App() {
       setGeneratingPhoto(true);
       setChatError(null);
       try {
-        const useOpenRouter = (chatConfig.mediaProvider || 'openrouter') === 'openrouter';
+        const useOpenRouter = (chatConfig.mediaProvider || 'openrouter') !== 'legacy';
         const activeProfile = promptProfiles?.profiles?.find(
           (profile) => profile.id === chatConfig.promptProfile
         );
