@@ -1847,13 +1847,7 @@ export function SettingsView({
                 className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
               >
                 <option value="chatterbox">
-                  Render TTS (tts-delivery.onrender.com/v1/audio/speech)
-                </option>
-                <option value="elevenlabs">
-                  ElevenLabs directo (API Key local)
-                </option>
-                <option value="gemini">
-                  Voz integrada Gemini (sin servidor GPU)
+                  Voz local · Piper (esta VPS, sin cuota)
                 </option>
               </select>
             </div>

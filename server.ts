@@ -365,7 +365,7 @@ function getDefaultTtsEngine(): 'chatterbox' | 'elevenlabs' | 'gemini' | 'custom
     return 'chatterbox';
   }
   if (getElevenLabsApiKey()) return 'elevenlabs';
-  return getConfiguredChatterboxUrl() ? 'chatterbox' : getGeminiTtsClient() ? 'gemini' : 'chatterbox';
+  return 'chatterbox'; // Gemini desactivado: siempre endpoint HTTP
 }
 
 interface GeminiVoiceProfile {
@@ -7579,7 +7579,7 @@ async function startServer(): Promise<void> {
       process.env.DEFAULT_VOICE?.trim() ||
       'camila-ar'
     ).trim();
-    const fallbackToGemini = body.fallbackToGemini !== false;
+    const fallbackToGemini = body.fallbackToGemini === true; // Gemini desactivado por configuracion
     const configuredChatterbox = getConfiguredChatterboxUrl();
     const rawEndpoint = body.endpointUrl?.trim() || configuredChatterbox;
 
