@@ -2239,6 +2239,7 @@ export default function App() {
               chatConfig={chatConfig}
               ttsConfig={ttsConfig}
               isGenerating={isGenerating}
+              mediaAvailable={mediaStatus?.available === true}
               generatingPhoto={generatingPhoto}
               onGeneratePhoto={() => void handleGenerateManualPhoto('scene').catch(() => {})}
               generatingVideo={generatingVideo}

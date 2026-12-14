@@ -116,6 +116,8 @@ export interface MediaJobState {
 
 export interface MediaProviderStatus {
   ok: boolean;
+  /** Flag único que decide si la UI muestra las acciones de medios. */
+  available?: boolean;
   provider: string;
   hasKey: boolean;
   keyOk: boolean;

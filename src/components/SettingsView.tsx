@@ -21,7 +21,6 @@ import type {
   ChatMediaMode,
   ChatModelConfig,
   ImageGenConfig,
-  ImageGenSource,
   ModelValidationResult,
   MotorPresetCollection,
   SavedChatMotorPreset,
@@ -96,6 +95,9 @@ export function SettingsView({
   mediaStatus = null,
   onRefreshMediaStatus,
 }: SettingsViewProps) {
+  // Flag único del backend: si es false, las acciones de medios no se muestran
+  // (se reactivan solas cuando /api/media/status vuelve a decir available=true).
+  const mediaAvailable = mediaStatus?.available === true;
   const fileRef = useRef<HTMLInputElement | null>(null);
   const [jsonDraft, setJsonDraft] = useState('');
   const [bundleMsg, setBundleMsg] = useState<{ ok: boolean; text: string } | null>(
@@ -126,19 +128,10 @@ export function SettingsView({
     ok: boolean;
     message: string;
   } | null>(null);
-  const [testingImage, setTestingImage] = useState(false);
-  const [imageTestResult, setImageTestResult] = useState<{
-    ok: boolean;
-    message: string;
-    models?: string[];
-  } | null>(null);
   const [newChatPresetLabel, setNewChatPresetLabel] = useState('');
   const [newImagePresetLabel, setNewImagePresetLabel] = useState('');
   const [newTtsPresetLabel, setNewTtsPresetLabel] = useState('');
 
-  const [detectingTts, setDetectingTts] = useState(false);
-  const [detectedTtsUrls, setDetectedTtsUrls] = useState<string[]>([]);
-  const [ttsDetectMsg, setTtsDetectMsg] = useState<string | null>(null);
 
   const [elevenVoices, setElevenVoices] = useState<
     Array<{ voice_id: string; name: string; category: string }>
@@ -197,35 +190,6 @@ export function SettingsView({
       })
       .catch(() => {});
   }, [ttsConfig.engineMode, ttsConfig.endpointUrl]);
-
-  const handleDetectChatterbox = async () => {
-    setDetectingTts(true);
-    setTtsDetectMsg(null);
-    try {
-      const res = await apiFetch('/api/tts/detect');
-      const data = (await res.json()) as {
-        configured?: string;
-        found?: Array<{ url: string; status: number }>;
-      };
-      const urls = (data.found || []).map((f) => f.url);
-      setDetectedTtsUrls(urls);
-      if (urls.length > 0) {
-        onChangeTtsConfig({
-          engineMode: 'chatterbox',
-          endpointUrl: urls[0],
-        });
-        setTtsDetectMsg(`Chatterbox detectado y seleccionado: ${urls[0]}`);
-      } else {
-        setTtsDetectMsg(
-          'No se detectó ningún Chatterbox local en los puertos 8004/8005/8001/5000/7860. Si está en Render o en otro puerto, escribe la URL manualmente.'
-        );
-      }
-    } catch {
-      setTtsDetectMsg('No se pudo consultar los puertos locales de Chatterbox.');
-    } finally {
-      setDetectingTts(false);
-    }
-  };
 
   const handleValidateOllamaModel = async (
     overrideBaseUrl?: string,
@@ -471,58 +435,6 @@ export function SettingsView({
     }
   };
 
-  const handleTestAutomatic1111 = async () => {
-    setTestingImage(true);
-    setImageTestResult(null);
-    try {
-      const targetUrl =
-        imageConfig.endpointUrl.trim() || serverInfo?.defaultImageEndpointUrl || '';
-      const res = await apiFetch('/api/photos/test', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ endpointUrl: targetUrl }),
-      });
-      const rawTestText = await res.text();
-      let data: {
-        ok?: boolean;
-        modelsCount?: number;
-        models?: string[];
-        error?: string;
-      } = {};
-      if (rawTestText) {
-        try {
-          data = JSON.parse(rawTestText) as typeof data;
-        } catch {
-          throw new Error(
-            `Automatic1111 devolvió respuesta no JSON (HTTP ${res.status}). Verifica que el túnel de Colab siga encendido.`
-          );
-        }
-      }
-      if (!res.ok || !data.ok) {
-        throw new Error(data.error || `HTTP ${res.status}`);
-      }
-      const list = Array.isArray(data.models) ? data.models : [];
-      setImageTestResult({
-        ok: true,
-        message:
-          list.length > 0
-            ? `Automatic1111 conectado (200 OK). Modelos SD detectados: ${list.length}.`
-            : 'Automatic1111 respondió 200 OK en /sdapi/v1/sd-models.',
-        models: list,
-      });
-    } catch (err) {
-      setImageTestResult({
-        ok: false,
-        message:
-          err instanceof Error
-            ? err.message
-            : 'No se pudo conectar a Automatic1111.',
-      });
-    } finally {
-      setTestingImage(false);
-    }
-  };
-
   const matchedTtsPreset = motorPresets.ttsPresets.find(
     (p) =>
       p.engineMode === ttsConfig.engineMode &&
@@ -556,6 +468,8 @@ export function SettingsView({
 
   // Se ocultan presets con tuneles muertos, igual que en el selector de chat.
   const isSelectableImagePreset = (p: SavedImageMotorPreset): boolean => {
+    // Fuera los presets del proveedor legacy (Automatic1111 / AnimateDiff por túnel).
+    if (p.source === 'automatic1111') return false;
     const host = (p.endpointUrl || '').toLowerCase();
     if (host.includes('trycloudflare.com') || host.includes('ngrok')) return false;
     return true;
@@ -619,7 +533,7 @@ export function SettingsView({
       newImagePresetLabel.trim() ||
       (imageConfig.source === 'gemini'
         ? 'Gemini Imagen'
-        : `Automatic1111 (${cleanUrl || 'sin URL'})`);
+        : `Retrato ${imageConfig.width}×${imageConfig.height}`);
     const created: SavedImageMotorPreset = {
       id: `img-custom-${Date.now().toString(36)}`,
       label,
@@ -712,10 +626,10 @@ export function SettingsView({
       <div className="max-w-4xl mx-auto space-y-8">
         <div>
           <h1 className="font-display text-2xl font-semibold text-slate-100">
-            Motores (Llama / Stable Diffusion / Voz) y Backup
+            Motores (texto / imagen / voz) y Backup
           </h1>
           <p className="mt-1.5 text-sm text-slate-400 max-w-2xl">
-            Elegí tus modelos locales o de Colab para texto (Llama / Ollama), imágenes (Stable Diffusion / Automatic1111) y voz (Chatterbox / ElevenLabs), o guardá una copia JSON abajo.
+            Elegí los modelos de texto (Ollama local u OpenRouter), imagen (OpenRouter / Gemini) y voz (Render, ElevenLabs o Piper local), o guardá una copia JSON abajo.
           </p>
         </div>
 
@@ -1087,14 +1001,14 @@ export function SettingsView({
 
               {!usingOpenRouter && (
                 <p className="text-xs text-slate-400">
-                  Pegá <span className="font-mono-tabular text-slate-300">http://127.0.0.1:11434</span> para Ollama local (en tu PC o VPS) o la URL de túnel Cloudflare de Kaggle/Colab (<span className="font-mono-tabular text-slate-300">https://...trycloudflare.com</span>). Nota: desde el preview web de AI Studio en la nube, <span className="font-mono-tabular text-slate-300">127.0.0.1:11434</span> no llega a tu máquina salvo que uses un túnel HTTPS o lo abras directo en tu VPS puerto 8010.
+                  Pegá <span className="font-mono-tabular text-slate-300">http://127.0.0.1:11434</span> para Ollama en esta VPS, o la URL de OpenRouter. Es el único motor de chat local con modelos instalados (llama3.2 / qwen2.5).
                 </p>
               )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                    {usingOpenRouter ? 'Endpoint OpenRouter' : 'Endpoint Ollama / Kaggle / Cloudflare'}
+                    {usingOpenRouter ? 'Endpoint OpenRouter' : 'Endpoint Ollama local'}
                   </label>
                   <input
                     type="url"
@@ -1105,7 +1019,7 @@ export function SettingsView({
                         customBaseUrl: e.target.value,
                       })
                     }
-                    placeholder="http://127.0.0.1:11434 o https://....trycloudflare.com"
+                    placeholder="http://127.0.0.1:11434"
                     className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
                   />
                 </div>
@@ -1377,7 +1291,7 @@ export function SettingsView({
                   serverInfo?.hasChatterboxUrl ? 'text-emerald-400' : 'text-slate-500'
                 }`}
               />
-              <span>CHATTERBOX_URL</span>
+              <span>URL de voz configurada</span>
             </div>
             {serverInfo?.activePort && (
               <div className="flex items-center gap-2">
@@ -1391,12 +1305,12 @@ export function SettingsView({
           </div>
         </section>
 
-        {/* Image Generation (Automatic1111 / Google Colab or Gemini) */}
+        {/* Image Generation (Gemini / OpenRouter) */}
         <section className="rounded-xl border border-slate-800 bg-[#131922] p-6 space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
               <ImageIcon className="w-4 h-4 text-violet-300" />
-              <span>Generación de Imágenes · Automatic1111 (Colab) / Gemini</span>
+              <span>Generación de Imágenes · Gemini / OpenRouter</span>
             </div>
             <button
               type="button"
@@ -1414,7 +1328,7 @@ export function SettingsView({
 
           <div className="rounded-lg border border-slate-800 bg-[#0d1117]/80 p-3 space-y-2.5">
             <label className="block text-xs font-medium text-slate-300">
-              Selector preguardado de Motor de Imagen (sin escribir enlace)
+              Ajustes guardados (tamaño, steps y estilo)
             </label>
             <div className="flex flex-wrap items-center gap-2">
               <select
@@ -1425,15 +1339,12 @@ export function SettingsView({
                   );
                   if (!found) return;
                   onChangeImageConfig({
-                    source: found.source,
-                    endpointUrl: found.endpointUrl,
                     ...(found.width ? { width: found.width } : {}),
                     ...(found.height ? { height: found.height } : {}),
                     ...(found.steps ? { steps: found.steps } : {}),
                     ...(found.cfgScale ? { cfgScale: found.cfgScale } : {}),
                     ...(found.samplerName ? { samplerName: found.samplerName } : {}),
                   });
-                  setImageTestResult(null);
                 }}
                 className="flex-1 min-w-[220px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-violet-400"
               >
@@ -1468,7 +1379,7 @@ export function SettingsView({
                   type="text"
                   value={newImagePresetLabel}
                   onChange={(e) => setNewImagePresetLabel(e.target.value)}
-                  placeholder="Nombre para guardar enlace actual (ej. Colab RealVisXL)..."
+                  placeholder="Nombre para guardar los ajustes actuales (ej. Retrato 832×1216)..."
                   className="flex-1 min-w-[200px] rounded-lg bg-[#0d1117] border border-slate-800 px-2.5 py-1.5 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-violet-400"
                 />
                 <button
@@ -1483,81 +1394,12 @@ export function SettingsView({
             )}
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                Fuente de generación
-              </label>
-              <select
-                value={imageConfig.source}
-                onChange={(e) =>
-                  onChangeImageConfig({
-                    source: e.target.value as ImageGenSource,
-                  })
-                }
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
-              >
-                <option value="auto">Automático (Automatic1111 si hay URL, sino Gemini)</option>
-                <option value="automatic1111">Automatic1111 (Colab / Local /sdapi)</option>
-                <option value="gemini">Gemini Imagen integrado</option>
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                URL de Automatic1111 (Notebook Colab / Local)
-              </label>
-              <input
-                type="url"
-                value={imageConfig.endpointUrl}
-                onChange={(e) =>
-                  onChangeImageConfig({ endpointUrl: e.target.value })
-                }
-                placeholder="https://....trycloudflare.com o http://127.0.0.1:7860"
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
-              />
-            </div>
+          <div className="rounded-lg border border-slate-800 bg-[#0d1117]/80 p-3 text-xs leading-relaxed text-slate-400">
+            La generación de imagen sale por <span className="text-slate-200">OpenRouter</span> (texto→imagen)
+            o por la <span className="text-slate-200">voz integrada de Gemini</span> cuando hay clave.
+            El proveedor legacy por túnel quedó desactivado en el panel; si algún día vuelve a hacer
+            falta, se reactiva desde el backend sin tocar la UI.
           </div>
-
-          <div className="flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              disabled={testingImage}
-              onClick={() => void handleTestAutomatic1111()}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-violet-400 text-slate-950 hover:bg-violet-300 disabled:opacity-50 cursor-pointer"
-            >
-              {testingImage ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Play className="w-3.5 h-3.5" />
-              )}
-              <span>
-                {testingImage
-                  ? 'Probando Automatic1111...'
-                  : 'Probar Automatic1111 (/sdapi/v1/sd-models)'}
-              </span>
-            </button>
-            <span className="text-xs text-slate-400">
-              Primera imagen ~2 min (carga modelo en VRAM); luego 20-30 s. La URL de Colab cambia en cada sesión y no tiene auth (no la publiques).
-            </span>
-          </div>
-
-          {imageTestResult && (
-            <div
-              className={`rounded-lg border px-4 py-3 text-xs space-y-1.5 ${
-                imageTestResult.ok
-                  ? 'border-emerald-700/60 bg-emerald-950/30 text-emerald-200'
-                  : 'border-red-800/70 bg-red-950/40 text-red-200'
-              }`}
-            >
-              <p>{imageTestResult.message}</p>
-              {imageTestResult.models && imageTestResult.models.length > 0 && (
-                <p className="font-mono-tabular text-[11px] text-emerald-300/90 break-words">
-                  Checkpoints: {imageTestResult.models.join(' · ')}
-                </p>
-              )}
-            </div>
-          )}
 
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
             <div>
@@ -1734,7 +1576,7 @@ export function SettingsView({
 
           <div
             className={`rounded-lg border p-3 text-xs space-y-1 ${
-              mediaStatus?.canGenerateImage
+              mediaAvailable
                 ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
                 : 'border-amber-500/40 bg-amber-500/10 text-amber-200'
             }`}
@@ -1743,9 +1585,9 @@ export function SettingsView({
               <span className="font-semibold">
                 {mediaStatus == null
                   ? 'Sin datos del proveedor'
-                  : mediaStatus.canGenerateImage
+                  : mediaAvailable
                     ? 'OpenRouter listo'
-                    : 'OpenRouter sin saldo para medios'}
+                    : 'Medios no disponibles'}
               </span>
               <button
                 type="button"
@@ -1773,18 +1615,13 @@ export function SettingsView({
               <label className="block text-xs font-medium text-slate-300 mb-1.5">
                 Proveedor de imagen y video
               </label>
-              <select
-                value={chatConfig.mediaProvider || 'openrouter'}
-                onChange={(e) =>
-                  onChangeChatConfig({
-                    mediaProvider: e.target.value as 'openrouter' | 'legacy',
-                  })
-                }
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
-              >
-                <option value="openrouter">OpenRouter (recomendado)</option>
-                <option value="legacy">Legacy: Automatic1111 / AnimateDiff (Kaggle)</option>
-              </select>
+              <div className="w-full rounded-lg bg-[#0d1117]/60 border border-slate-700/80 px-3 py-2 text-sm text-slate-300">
+                OpenRouter (único proveedor activo)
+              </div>
+              <p className="mt-1.5 text-[11px] text-slate-400">
+                El proveedor legacy por túnel sigue en el backend como respaldo, pero no se ofrece
+                en el panel porque su túnel está muerto.
+              </p>
             </div>
 
             <div>
@@ -1830,6 +1667,14 @@ export function SettingsView({
             <span>Medios en el chat · imagen y/o video</span>
           </div>
 
+          {!mediaAvailable && (
+            <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+              Medios no disponibles: sin saldo en OpenRouter. Los botones «Mandame una foto»,
+              «Grabame un video» y «Generar avatar en video» quedan ocultos en el chat hasta que
+              cargues créditos y el proveedor vuelva a estar operativo.
+            </div>
+          )}
+
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-medium text-slate-300 mb-1.5">
@@ -1846,40 +1691,22 @@ export function SettingsView({
               >
                 <option value="off">Sin medios automáticos (solo texto y voz)</option>
                 <option value="image">Imagen automática en escenas</option>
-                <option value="video">Video automático (solo proveedor legacy)</option>
                 <option value="both">Imagen y video automáticos</option>
               </select>
               <p className="mt-1.5 text-[11px] text-slate-400">
-                Los botones «Mandame una foto», «Grabame un video» y «Generar avatar en video»
-                del chat funcionan siempre, sin importar este modo. El modo automático solo decide
-                si además se generan medios solos durante la conversación.
+                El modo automático decide si además se generan medios solos durante la conversación.
+                Los botones manuales del chat aparecen solo cuando el proveedor de medios está
+                operativo (flag de GET /api/media/status).
               </p>
             </div>
 
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                URL de video del proveedor legacy (Automatic1111 + AnimateDiff)
-              </label>
-              <input
-                type="url"
-                value={chatConfig.videoEndpointUrl || ''}
-                onChange={(e) =>
-                  onChangeChatConfig({ videoEndpointUrl: e.target.value })
-                }
-                placeholder="https://....trycloudflare.com o http://127.0.0.1:7860"
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
-              />
-              <p className="mt-1.5 text-[11px] text-slate-400">
-                Si queda vacía se usa la URL del servicio Kaggle "sd" registrado por el notebook.
-              </p>
-            </div>
           </div>
         </section>
-        {/* Chatterbox & Voice Setup */}
+        {/* Motor de voz (Render / Piper local / Gemini) */}
         <section className="rounded-xl border border-slate-800 bg-[#131922] p-6 space-y-5">
           <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
             <Volume2 className="w-4 h-4 text-violet-300" />
-            <span>Motor de Voz (Chatterbox .wav + Voz Integrada)</span>
+            <span>Motor de Voz · Render / Piper local / Gemini</span>
           </div>
 
           <div className="rounded-lg border border-slate-800 bg-[#0d1117]/80 p-3 space-y-2.5">
@@ -1932,7 +1759,7 @@ export function SettingsView({
                   type="text"
                   value={newTtsPresetLabel}
                   onChange={(e) => setNewTtsPresetLabel(e.target.value)}
-                  placeholder="Nombre para guardar enlace actual (ej. Chatterbox VPS)..."
+                  placeholder="Nombre para guardar el motor de voz actual..."
                   className="flex-1 min-w-[200px] rounded-lg bg-[#0d1117] border border-slate-800 px-2.5 py-1.5 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-violet-400"
                 />
                 <button
@@ -1950,15 +1777,6 @@ export function SettingsView({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => void handleDetectChatterbox()}
-              disabled={detectingTts}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-50 cursor-pointer"
-            >
-              {detectingTts && <Loader2 className="w-3 h-3 animate-spin" />}
-              <span>Detectar Chatterbox en la VPS</span>
-            </button>
-            <button
-              type="button"
               onClick={() =>
                 onChangeTtsConfig({
                   engineMode: 'chatterbox',
@@ -1967,7 +1785,7 @@ export function SettingsView({
               }
               className="px-3 py-1.5 text-xs rounded-md border border-slate-700 bg-slate-800/70 text-slate-200 hover:border-slate-600 cursor-pointer"
             >
-              Usar local :8004
+              Usar Piper local :8004
             </button>
             <button
               type="button"
@@ -1987,31 +1805,6 @@ export function SettingsView({
               Usar Render (tts-delivery.onrender.com/v1/audio/speech)
             </button>
           </div>
-
-          {detectedTtsUrls.length > 0 && (
-            <div className="flex flex-wrap gap-2">
-              {detectedTtsUrls.map((u) => (
-                <button
-                  key={u}
-                  type="button"
-                  onClick={() =>
-                    onChangeTtsConfig({ engineMode: 'chatterbox', endpointUrl: u })
-                  }
-                  className={`px-2.5 py-1 text-xs font-mono-tabular rounded border cursor-pointer ${
-                    ttsConfig.endpointUrl === u
-                      ? 'bg-violet-400 text-slate-950 border-violet-300 font-semibold'
-                      : 'bg-[#0d1117] text-slate-300 border-slate-700 hover:border-slate-500'
-                  }`}
-                >
-                  {u}
-                </button>
-              ))}
-            </div>
-          )}
-
-          {ttsDetectMsg && (
-            <p className="text-xs text-violet-200">{ttsDetectMsg}</p>
-          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
@@ -2072,7 +1865,7 @@ export function SettingsView({
             ) : (
               <div>
                 <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                  URL de tu servidor Chatterbox / Render
+                  URL del servidor de voz
                 </label>
                 <input
                   type="text"
@@ -2127,7 +1920,7 @@ export function SettingsView({
                 className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
               >
                 {renderVoices.length > 0 && (
-                  <optgroup label="Render · Chatterbox / Replicate (Clonadas)">
+                  <optgroup label="Render · voces clonadas">
                     {renderVoices.map((v) => (
                       <option key={v.id} value={v.id}>
                         {v.name} (Render)
@@ -2165,7 +1958,7 @@ export function SettingsView({
               className="accent-violet-400 w-4 h-4"
             />
             <span>
-              Si Chatterbox no está encendido o falta CHATTERBOX_URL, usar automáticamente la voz integrada de Gemini como respaldo.
+              Si el servidor de voz no está encendido o falta su URL, usar automáticamente la voz integrada de Gemini como respaldo.
             </span>
           </label>
 

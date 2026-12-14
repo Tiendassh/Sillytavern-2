@@ -4159,17 +4159,25 @@ async function startServer(): Promise<void> {
       reason =
         'El saldo de OpenRouter es menor a US$ 1: los modelos de imagen y video responden 402 hasta que cargues créditos.';
     }
+    // Un solo flag para el front: si es false, la UI esconde foto, video y avatar.
+    const available = hasKey && keyOk && (balanceUsd === null || balanceUsd >= 1);
+    const availableReason = available
+      ? ''
+      : hasKey && keyOk && balanceUsd !== null && balanceUsd < 1
+        ? `Medios no disponibles: sin saldo en OpenRouter (US$ ${balanceUsd.toFixed(2)}).`
+        : `Medios no disponibles: ${reason || 'el proveedor no responde.'}`;
     res.json({
-      ok: hasKey && keyOk && (balanceUsd === null || balanceUsd >= 1),
+      ok: available,
+      available,
       provider: 'openrouter',
       hasKey,
       keyOk,
       balanceUsd,
-      canGenerateImage: hasKey && keyOk && (balanceUsd === null || balanceUsd >= 1),
-      canGenerateVideo: hasKey && keyOk && (balanceUsd === null || balanceUsd >= 1),
+      canGenerateImage: available,
+      canGenerateVideo: available,
       imageModel: openRouterModelFor('image'),
       videoModel: openRouterModelFor('video'),
-      reason: reason || 'OpenRouter listo para generar imagen y video.',
+      reason: available ? 'OpenRouter listo para generar imagen y video.' : availableReason,
     });
   });
 

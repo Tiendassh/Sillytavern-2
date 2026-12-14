@@ -64,6 +64,8 @@ interface ChatViewProps {
   chatConfig: ChatModelConfig;
   ttsConfig: TtsConfig;
   isGenerating: boolean;
+  /** Viene de GET /api/media/status (available). Si es false, no se muestran foto/video/avatar. */
+  mediaAvailable?: boolean;
   generatingPhoto?: boolean;
   onGeneratePhoto?: () => void;
   generatingVideo?: boolean;
@@ -134,6 +136,7 @@ export function ChatView({
   chatConfig,
   ttsConfig,
   isGenerating,
+  mediaAvailable = false,
   generatingPhoto = false,
   onGeneratePhoto,
   generatingVideo = false,
@@ -661,7 +664,7 @@ export function ChatView({
             </div>
 
             <div className="flex items-center gap-1 shrink-0">
-              {onGeneratePhoto && (
+              {mediaAvailable && onGeneratePhoto && (
                 <button
                   type="button"
                   onClick={onGeneratePhoto}
@@ -677,7 +680,7 @@ export function ChatView({
                   )}
                 </button>
               )}
-              {onGenerateVideo && (
+              {mediaAvailable && onGenerateVideo && (
                 <button
                   type="button"
                   onClick={onGenerateVideo}
@@ -693,7 +696,7 @@ export function ChatView({
                   )}
                 </button>
               )}
-              {onGenerateAvatarVideo && (
+              {mediaAvailable && onGenerateAvatarVideo && (
                 <button
                   type="button"
                   onClick={onGenerateAvatarVideo}
@@ -1088,7 +1091,7 @@ export function ChatView({
                     </button>
                   </div>
 
-                  {(onGeneratePhoto || onGenerateVideo || onGenerateAvatarVideo) && (
+                  {mediaAvailable && (onGeneratePhoto || onGenerateVideo || onGenerateAvatarVideo) && (
                     <div className="space-y-2 pt-1">
                       <div className="text-[11px] uppercase tracking-wide text-[#f2f2f2]/50">
                         Medios de {character.name}
