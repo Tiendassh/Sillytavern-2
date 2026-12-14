@@ -20,6 +20,7 @@ import {
   Trash2,
   User,
   Users,
+  Video,
   Volume2,
   VolumeX,
   Wand2,
@@ -65,6 +66,13 @@ interface ChatViewProps {
   isGenerating: boolean;
   generatingPhoto?: boolean;
   onGeneratePhoto?: () => void;
+  generatingVideo?: boolean;
+  onGenerateVideo?: () => void;
+  generatingAvatarVideo?: boolean;
+  onGenerateAvatarVideo?: () => void;
+  mediaJobLabel?: string | null;
+  mediaJobElapsed?: number;
+  activePromptProfileName?: string | null;
   chatError?: string | null;
   onClearChatError?: () => void;
   autodetectingModel?: boolean;
@@ -128,6 +136,13 @@ export function ChatView({
   isGenerating,
   generatingPhoto = false,
   onGeneratePhoto,
+  generatingVideo = false,
+  onGenerateVideo,
+  generatingAvatarVideo = false,
+  onGenerateAvatarVideo,
+  mediaJobLabel = null,
+  mediaJobElapsed = 0,
+  activePromptProfileName = null,
   chatError,
   onClearChatError,
   autodetectingModel = false,
@@ -631,6 +646,14 @@ export function ChatView({
               <span className="font-display text-sm font-semibold text-[#f2f2f2] truncate">
                 {character.name}
               </span>
+              {activePromptProfileName && (
+                <span
+                  className="hidden sm:inline-flex items-center max-w-[140px] truncate rounded-full border border-violet-400/40 bg-violet-400/10 px-2 py-0.5 text-[10px] font-medium text-violet-200"
+                  title={`Perfil de rol activo: ${activePromptProfileName}`}
+                >
+                  Perfil: {activePromptProfileName}
+                </span>
+              )}
               <span
                 aria-label="Estado de transmisión"
                 className={`w-2 h-2 rounded-full shrink-0 ${statusDotClass}`}
@@ -644,13 +667,45 @@ export function ChatView({
                   onClick={onGeneratePhoto}
                   disabled={generatingPhoto}
                   className="w-9 h-9 flex items-center justify-center rounded-lg text-[#f2f2f2] hover:text-violet-300 hover:bg-white/10 disabled:opacity-50 transition-colors cursor-pointer shrink-0"
-                  aria-label="Generar foto de escena"
-                  title="Generar foto de escena (Automatic1111 / Gemini)"
+                  aria-label="Mandame una foto"
+                  title="Mandame una foto"
                 >
                   {generatingPhoto ? (
                     <Loader2 className="w-4 h-4 animate-spin text-violet-300" />
                   ) : (
                     <Wand2 className="w-4 h-4" />
+                  )}
+                </button>
+              )}
+              {onGenerateVideo && (
+                <button
+                  type="button"
+                  onClick={onGenerateVideo}
+                  disabled={generatingVideo || Boolean(mediaJobLabel)}
+                  className="w-9 h-9 flex items-center justify-center rounded-lg text-[#f2f2f2] hover:text-violet-300 hover:bg-white/10 disabled:opacity-50 transition-colors cursor-pointer shrink-0"
+                  aria-label="Grabame un video"
+                  title="Grabame un video"
+                >
+                  {generatingVideo ? (
+                    <Loader2 className="w-4 h-4 animate-spin text-violet-300" />
+                  ) : (
+                    <Video className="w-4 h-4" />
+                  )}
+                </button>
+              )}
+              {onGenerateAvatarVideo && (
+                <button
+                  type="button"
+                  onClick={onGenerateAvatarVideo}
+                  disabled={generatingAvatarVideo || Boolean(mediaJobLabel)}
+                  className="w-9 h-9 flex items-center justify-center rounded-lg text-[#f2f2f2] hover:text-violet-300 hover:bg-white/10 disabled:opacity-50 transition-colors cursor-pointer shrink-0"
+                  aria-label="Generar avatar en video"
+                  title="Generar avatar en video"
+                >
+                  {generatingAvatarVideo ? (
+                    <Loader2 className="w-4 h-4 animate-spin text-violet-300" />
+                  ) : (
+                    <User className="w-4 h-4" />
                   )}
                 </button>
               )}
@@ -794,6 +849,19 @@ export function ChatView({
               )}
             </div>
           </div>
+
+          {/* Progreso de generación de medios (video / avatar animado) */}
+          {mediaJobLabel && (
+            <div className="mb-1.5 px-3 py-2 rounded-lg bg-[#0a0a0c]/90 border border-violet-400/40 text-xs text-violet-100 flex items-center gap-2">
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-violet-300 shrink-0" />
+              <span className="min-w-0 flex-1 break-words">
+                {mediaJobLabel} · {mediaJobElapsed}s
+              </span>
+              <span className="shrink-0 text-[10px] text-[#f2f2f2]/50">
+                puede tardar ~1 min
+              </span>
+            </div>
+          )}
 
           {/* Non-blocking voice/chat hint above input if active */}
           {(micHint || chatError || audioState.error || audioState.warning || autodetectBanner) && (
@@ -1020,25 +1088,77 @@ export function ChatView({
                     </button>
                   </div>
 
-                  {onGeneratePhoto && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMenuOpen(false);
-                        onGeneratePhoto();
-                      }}
-                      disabled={generatingPhoto}
-                      className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium rounded-lg border border-violet-400/40 bg-violet-400/15 text-violet-200 hover:bg-violet-400/25 disabled:opacity-40 cursor-pointer"
-                    >
-                      {generatingPhoto ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <Wand2 className="w-3.5 h-3.5" />
+                  {(onGeneratePhoto || onGenerateVideo || onGenerateAvatarVideo) && (
+                    <div className="space-y-2 pt-1">
+                      <div className="text-[11px] uppercase tracking-wide text-[#f2f2f2]/50">
+                        Medios de {character.name}
+                      </div>
+
+                      {onGeneratePhoto && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMenuOpen(false);
+                            onGeneratePhoto();
+                          }}
+                          disabled={generatingPhoto}
+                          className="w-full flex items-center justify-center gap-2 px-3 py-2 text-sm font-medium rounded-lg border border-violet-400/40 bg-violet-400/15 text-violet-200 hover:bg-violet-400/25 disabled:opacity-40 cursor-pointer"
+                        >
+                          {generatingPhoto ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <Wand2 className="w-4 h-4" />
+                          )}
+                          <span>{generatingPhoto ? 'Sacando la foto...' : 'Mandame una foto'}</span>
+                        </button>
                       )}
-                      <span>
-                        {generatingPhoto ? 'Generando foto...' : 'Generar foto de escena'}
-                      </span>
-                    </button>
+
+                      {onGenerateVideo && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMenuOpen(false);
+                            onGenerateVideo();
+                          }}
+                          disabled={generatingVideo || Boolean(mediaJobLabel)}
+                          className="w-full flex items-center justify-center gap-2 px-3 py-2 text-sm font-medium rounded-lg border border-violet-400/40 bg-violet-400/15 text-violet-200 hover:bg-violet-400/25 disabled:opacity-40 cursor-pointer"
+                        >
+                          {generatingVideo ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <Video className="w-4 h-4" />
+                          )}
+                          <span>
+                            {generatingVideo
+                              ? `Grabando video... ${mediaJobElapsed}s`
+                              : 'Grabame un video'}
+                          </span>
+                        </button>
+                      )}
+
+                      {onGenerateAvatarVideo && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMenuOpen(false);
+                            onGenerateAvatarVideo();
+                          }}
+                          disabled={generatingAvatarVideo || Boolean(mediaJobLabel)}
+                          className="w-full flex items-center justify-center gap-2 px-3 py-2 text-sm font-medium rounded-lg border border-white/15 bg-white/5 text-[#f2f2f2]/90 hover:border-violet-300/50 disabled:opacity-40 cursor-pointer"
+                        >
+                          {generatingAvatarVideo ? (
+                            <Loader2 className="w-4 h-4 animate-spin text-violet-300" />
+                          ) : (
+                            <User className="w-4 h-4 text-violet-300" />
+                          )}
+                          <span>
+                            {generatingAvatarVideo
+                              ? `Animando el avatar... ${mediaJobElapsed}s`
+                              : 'Generar avatar en video'}
+                          </span>
+                        </button>
+                      )}
+                    </div>
                   )}
 
                   {lastAssistantMsg && activeAudioCacheKey && lastAssistantCleanText && (

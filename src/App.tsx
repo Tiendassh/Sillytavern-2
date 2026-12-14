@@ -7,7 +7,10 @@ import type {
   ChatModelConfig,
   ChatSession,
   ImageGenConfig,
+  MediaJobState,
+  MediaProviderStatus,
   MotorPresetCollection,
+  PromptProfilesFile,
   SceneState,
   ServerConfigInfo,
   TtsConfig,
@@ -189,6 +192,12 @@ export default function App() {
   const [avatarVisorOpen, setAvatarVisorOpen] = useState(false);
   const [isGenerating, setIsGenerating] = useState(false);
   const [generatingPhoto, setGeneratingPhoto] = useState(false);
+  const [generatingVideo, setGeneratingVideo] = useState(false);
+  const [generatingAvatarVideo, setGeneratingAvatarVideo] = useState(false);
+  const [mediaJobLabel, setMediaJobLabel] = useState<string | null>(null);
+  const [mediaJobElapsed, setMediaJobElapsed] = useState(0);
+  const [promptProfiles, setPromptProfiles] = useState<PromptProfilesFile | null>(null);
+  const [mediaStatus, setMediaStatus] = useState<MediaProviderStatus | null>(null);
   const [autodetectingModel, setAutodetectingModel] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
   const [serverHydrated, setServerHydrated] = useState(false);
@@ -1167,7 +1176,13 @@ export default function App() {
         const mediaTrigger = triggerEval.trigger;
 
         if (wantsImage) {
-          void apiFetch('/api/photos/generate', {
+          const autoOpenRouter = (effectiveChat.mediaProvider || 'openrouter') === 'openrouter';
+          const autoProfile = promptProfiles?.profiles?.find(
+            (profile) => profile.id === effectiveChat.promptProfile
+          );
+          void apiFetch(
+            autoOpenRouter ? '/api/image/generate' : '/api/photos/generate',
+            {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -1175,8 +1190,13 @@ export default function App() {
               sceneState: nextScene,
               trigger: mediaTrigger,
               imageConfig: effectiveImage,
+              mediaProvider: effectiveChat.mediaProvider || 'openrouter',
+              openrouterImageModel: effectiveChat.openrouterImageModel,
+              promptProfile: effectiveChat.promptProfile,
+              mediaStyle: autoProfile?.mediaStyle,
             }),
-          })
+          }
+          )
             .then((res) => (res.ok ? res.json() : null))
             .then(
               (data: { ok?: boolean; skipped?: boolean; photo?: ChatMessage['photo'] } | null) => {
@@ -1204,7 +1224,9 @@ export default function App() {
             });
         }
 
-        if (wantsVideo) {
+        // El video automático queda solo para el camino legacy (AnimateDiff):
+        // por OpenRouter el clip se pide a mano desde el menú del chat.
+        if (wantsVideo && (effectiveChat.mediaProvider || 'openrouter') === 'legacy') {
           void apiFetch('/api/video/generate', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -1283,18 +1305,30 @@ export default function App() {
       setGeneratingPhoto(true);
       setChatError(null);
       try {
-        const res = await apiFetch('/api/photos/generate', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            character: char,
-            sceneState: currentScene,
-            trigger: 'explicit',
-            bypassCooldown: true,
-            mode,
-            imageConfig: effectiveImage,
-          }),
-        });
+        const useOpenRouter = (chatConfig.mediaProvider || 'openrouter') === 'openrouter';
+        const activeProfile = promptProfiles?.profiles?.find(
+          (profile) => profile.id === chatConfig.promptProfile
+        );
+        const res = await apiFetch(
+          useOpenRouter ? '/api/image/generate' : '/api/photos/generate',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              character: char,
+              sceneState: currentScene,
+              trigger: 'explicit',
+              bypassCooldown: true,
+              mode,
+              imageConfig: effectiveImage,
+              mediaProvider: chatConfig.mediaProvider || 'openrouter',
+              openrouterImageModel: chatConfig.openrouterImageModel,
+              promptProfile: chatConfig.promptProfile,
+              mediaStyle: activeProfile?.mediaStyle,
+              aspectRatio: mode === 'portrait' ? '1:1' : '3:4',
+            }),
+          }
+        );
         const rawText = await res.text();
         let data: {
           ok?: boolean;
@@ -1362,6 +1396,290 @@ export default function App() {
     },
     [activeCharacter, sceneStates, resolveMotorsForCharacter, updateSessionMessages, handleSaveSceneState]
   );
+
+  // Perfiles de rol (data/prompt-profiles.json), diagnóstico de medios y acciones
+  // visibles del chat: foto, video y avatar animado por OpenRouter.
+  useEffect(() => {
+    let cancelled = false;
+    apiFetch('/api/prompt-profiles')
+      .then(async (res) => (res.ok ? ((await res.json()) as PromptProfilesFile) : null))
+      .then((data) => {
+        if (!cancelled) setPromptProfiles(data);
+      })
+      .catch(() => {
+        if (!cancelled) setPromptProfiles(null);
+      });
+    apiFetch('/api/media/status')
+      .then(async (res) =>
+        res.ok ? ((await res.json()) as MediaProviderStatus) : null
+      )
+      .then((data) => {
+        if (!cancelled) setMediaStatus(data);
+      })
+      .catch(() => {
+        if (!cancelled) setMediaStatus(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleSelectPromptProfile = useCallback(
+    (profileId: string) => {
+      const profile = promptProfiles?.profiles?.find((item) => item.id === profileId);
+      setChatConfig((prev) => {
+        if (!profile) {
+          return { ...prev, promptProfile: '' };
+        }
+        return {
+          ...prev,
+          promptProfile: profile.id,
+          globalSystemPrompt: profile.systemPrompt,
+          postHistoryNote: profile.postHistoryNote,
+        };
+      });
+      if (profile?.mediaStyle) {
+        setImageConfig((prev) => ({ ...prev, stylePrompt: profile.mediaStyle }));
+      }
+    },
+    [promptProfiles]
+  );
+
+  const appendMediaMessage = useCallback(
+    (
+      charId: string,
+      payload: {
+        type: 'photo' | 'video';
+        url: string;
+        mediaId: string;
+        caption?: string;
+        mime?: string;
+      }
+    ) => {
+      const message: ChatMessage = {
+        id: `msg-${payload.type}-${Date.now().toString(36)}`,
+        role: 'assistant',
+        type: payload.type,
+        photo:
+          payload.type === 'photo'
+            ? {
+                media_id: payload.mediaId,
+                url: payload.url,
+                caption: payload.caption,
+                tags: ['openrouter'],
+                trigger: 'explicit',
+                aspectRatio: '3:4',
+              }
+            : undefined,
+        video:
+          payload.type === 'video'
+            ? {
+                media_id: payload.mediaId,
+                url: payload.url,
+                caption: payload.caption,
+                tags: ['openrouter'],
+                trigger: 'explicit',
+                mime: payload.mime || 'video/mp4',
+              }
+            : undefined,
+        swipes: [payload.caption || ''],
+        swipeIndex: 0,
+        timestamp: Date.now(),
+      };
+      updateSessionMessages(charId, (prev) => [...prev, message]);
+    },
+    [updateSessionMessages]
+  );
+
+  const pollMediaJob = useCallback(
+    async (jobId: string, label: string): Promise<MediaJobState> => {
+      const startedAt = Date.now();
+      setMediaJobLabel(label);
+      setMediaJobElapsed(0);
+      const timer = window.setInterval(() => {
+        setMediaJobElapsed(Math.round((Date.now() - startedAt) / 1000));
+      }, 1000);
+      try {
+        for (let attempt = 0; attempt < 160; attempt += 1) {
+          await new Promise((resolve) => setTimeout(resolve, 4000));
+          const res = await apiFetch(`/api/video/jobs/${encodeURIComponent(jobId)}`);
+          const data = (await res.json().catch(() => null)) as
+            | { ok?: boolean; job?: MediaJobState; error?: string }
+            | null;
+          if (!res.ok || !data) {
+            throw new Error(
+              data?.error || `No pude consultar el trabajo de video (HTTP ${res.status}).`
+            );
+          }
+          const job = data.job;
+          if (!job) throw new Error('Respuesta inválida del servidor al consultar el video.');
+          if (job.status === 'done' && job.url) return job;
+          if (job.status === 'error') {
+            throw new Error(job.error || 'OpenRouter no pudo completar el video.');
+          }
+        }
+        throw new Error(
+          'El video tardó más de 10 minutos. Reintentá con un clip más corto (4-5 segundos).'
+        );
+      } finally {
+        window.clearInterval(timer);
+        setMediaJobLabel(null);
+        setMediaJobElapsed(0);
+      }
+    },
+    []
+  );
+
+  const handleGenerateVideo = useCallback(
+    async (targetChar?: CharacterCard) => {
+      const char = targetChar || activeCharacter;
+      const currentScene = sceneStates[char.id]
+        ? migrateSceneState(sceneStates[char.id], char)
+        : createDefaultSceneState(char);
+      const { image: effectiveImage } = resolveMotorsForCharacter(char);
+      const activeProfile = promptProfiles?.profiles?.find(
+        (profile) => profile.id === chatConfig.promptProfile
+      );
+      const provider = chatConfig.mediaProvider || 'openrouter';
+
+      setGeneratingVideo(true);
+      setChatError(null);
+      try {
+        const res = await apiFetch('/api/video/generate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            character: char,
+            sceneState: currentScene,
+            trigger: 'explicit',
+            mediaProvider: provider,
+            promptProfile: chatConfig.promptProfile,
+            mediaStyle: activeProfile?.mediaStyle,
+            imageConfig: effectiveImage,
+            openrouterVideoModel: chatConfig.openrouterVideoModel,
+            videoEndpointUrl: chatConfig.videoEndpointUrl || '',
+            duration: 5,
+            resolution: '720p',
+            aspectRatio: '9:16',
+          }),
+        });
+        const data = (await res.json().catch(() => null)) as
+          | {
+              ok?: boolean;
+              error?: string;
+              jobId?: string;
+              video?: { url?: string; media_id?: string; caption?: string; mime?: string };
+            }
+          | null;
+        if (!res.ok || !data?.ok) {
+          throw new Error(data?.error || `No se pudo generar el video (HTTP ${res.status}).`);
+        }
+        if (data.video?.url) {
+          appendMediaMessage(char.id, {
+            type: 'video',
+            url: data.video.url,
+            mediaId: data.video.media_id || `video-${Date.now()}`,
+            caption: data.video.caption,
+            mime: data.video.mime,
+          });
+          return;
+        }
+        if (!data.jobId) {
+          throw new Error('El servidor no devolvió el trabajo de video.');
+        }
+        const job = await pollMediaJob(data.jobId, `Grabando video de ${char.name}`);
+        appendMediaMessage(char.id, {
+          type: 'video',
+          url: job.url as string,
+          mediaId: job.mediaId || `video-${Date.now()}`,
+          caption: job.caption,
+        });
+      } catch (err) {
+        setChatError(
+          err instanceof Error ? err.message : 'No se pudo generar el video.'
+        );
+      } finally {
+        setGeneratingVideo(false);
+      }
+    },
+    [
+      activeCharacter,
+      sceneStates,
+      resolveMotorsForCharacter,
+      promptProfiles,
+      chatConfig,
+      appendMediaMessage,
+      pollMediaJob,
+    ]
+  );
+
+  const handleGenerateAvatarVideo = useCallback(async () => {
+    const char = activeCharacter;
+    const activeProfile = promptProfiles?.profiles?.find(
+      (profile) => profile.id === chatConfig.promptProfile
+    );
+    setGeneratingAvatarVideo(true);
+    setChatError(null);
+    try {
+      let avatarBase64: string | undefined;
+      if (char.avatar) {
+        try {
+          const blobRes = await fetch(char.avatar);
+          if (blobRes.ok) {
+            const blob = await blobRes.blob();
+            avatarBase64 = await new Promise<string>((resolve) => {
+              const reader = new FileReader();
+              reader.onload = () => resolve(String(reader.result || ''));
+              reader.onerror = () => resolve('');
+              reader.readAsDataURL(blob);
+            });
+          }
+        } catch {
+          avatarBase64 = undefined;
+        }
+      }
+      const res = await apiFetch('/api/avatar/video', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          character: char,
+          avatarUrl: char.avatar,
+          avatarBase64: avatarBase64 || undefined,
+          mediaStyle: activeProfile?.mediaStyle,
+          promptProfile: chatConfig.promptProfile,
+          openrouterVideoModel: chatConfig.openrouterVideoModel,
+          duration: 4,
+          resolution: '720p',
+          aspectRatio: '1:1',
+        }),
+      });
+      const data = (await res.json().catch(() => null)) as
+        | { ok?: boolean; error?: string; jobId?: string }
+        | null;
+      if (!res.ok || !data?.ok || !data.jobId) {
+        throw new Error(data?.error || `No se pudo animar el avatar (HTTP ${res.status}).`);
+      }
+      const job = await pollMediaJob(data.jobId, `Animando el avatar de ${char.name}`);
+      appendMediaMessage(char.id, {
+        type: 'video',
+        url: job.url as string,
+        mediaId: job.mediaId || `video-${Date.now()}`,
+        caption: job.caption || `Avatar animado de ${char.name}`,
+      });
+    } catch (err) {
+      setChatError(
+        err instanceof Error ? err.message : 'No se pudo animar el avatar.'
+      );
+    } finally {
+      setGeneratingAvatarVideo(false);
+    }
+  }, [
+    activeCharacter,
+    promptProfiles,
+    chatConfig,
+    appendMediaMessage,
+    pollMediaJob,
+  ]);
 
   const handleSendMessage = async (text: string) => {
     primeAudioForMobile();
@@ -1923,6 +2241,17 @@ export default function App() {
               isGenerating={isGenerating}
               generatingPhoto={generatingPhoto}
               onGeneratePhoto={() => void handleGenerateManualPhoto('scene').catch(() => {})}
+              generatingVideo={generatingVideo}
+              onGenerateVideo={() => void handleGenerateVideo()}
+              generatingAvatarVideo={generatingAvatarVideo}
+              onGenerateAvatarVideo={() => void handleGenerateAvatarVideo()}
+              mediaJobLabel={mediaJobLabel}
+              mediaJobElapsed={mediaJobElapsed}
+              activePromptProfileName={
+                promptProfiles?.profiles?.find(
+                  (profile) => profile.id === chatConfig.promptProfile
+                )?.name || null
+              }
               chatError={chatError}
               onClearChatError={() => setChatError(null)}
               autodetectingModel={autodetectingModel}
@@ -2052,6 +2381,17 @@ export default function App() {
                 setImageConfig((prev) => ({ ...prev, ...patch }))
               }
               onChangeMotorPresets={setMotorPresets}
+              promptProfiles={promptProfiles}
+              onSelectPromptProfile={handleSelectPromptProfile}
+              mediaStatus={mediaStatus}
+              onRefreshMediaStatus={() => {
+                apiFetch('/api/media/status')
+                  .then(async (res) =>
+                    res.ok ? ((await res.json()) as MediaProviderStatus) : null
+                  )
+                  .then((data) => setMediaStatus(data))
+                  .catch(() => setMediaStatus(null));
+              }}
               onExportUnifiedJson={handleExportUnifiedJson}
               onImportUnifiedJson={handleImportJsonBundleOrCard}
               onResetFromZero={handleResetFromZero}

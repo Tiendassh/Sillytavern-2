@@ -134,8 +134,12 @@ export const DEFAULT_CHAT_CONFIG: ChatModelConfig = {
   globalSystemPrompt: CAMI_ROLEPLAY_SYSTEM_PROMPT,
   postHistoryNote: CAMI_POST_HISTORY_NOTE,
   photoRandomChance: 0.06,
-  mediaMode: 'image',
+  mediaMode: 'off',
   videoEndpointUrl: '',
+  mediaProvider: 'openrouter',
+  openrouterImageModel: 'google/gemini-3.1-flash-image',
+  openrouterVideoModel: 'google/gemini-omni-1.2-flash',
+  promptProfile: '',
 };
 
 export const DEFAULT_IMAGE_GEN_CONFIG: ImageGenConfig = {

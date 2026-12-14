@@ -79,6 +79,54 @@ export type PhotoTriggerKind = 'explicit' | 'new_place' | 'milestone' | 'random'
 /** Modo de medios del chat: sin medios, solo imagen, solo video o ambos. */
 export type ChatMediaMode = 'off' | 'image' | 'video' | 'both';
 
+/** Proveedor de medios: OpenRouter (nuevo) o Automatic1111/AnimateDiff (legacy). */
+export type MediaProvider = 'openrouter' | 'legacy';
+
+export interface PromptProfile {
+  id: string;
+  name: string;
+  level: number;
+  description: string;
+  systemPrompt: string;
+  postHistoryNote: string;
+  mediaStyle: string;
+  intensity: string;
+}
+
+export interface PromptProfilesFile {
+  version?: number;
+  updatedAt?: string;
+  note?: string;
+  rails?: Record<string, string>;
+  profiles: PromptProfile[];
+}
+
+export interface MediaJobState {
+  id: string;
+  kind: 'video' | 'avatar-video';
+  status: 'pending' | 'processing' | 'done' | 'error';
+  url?: string;
+  mediaId?: string;
+  caption?: string;
+  engine?: string;
+  error?: string;
+  costUsd?: number | null;
+  elapsedMs?: number;
+}
+
+export interface MediaProviderStatus {
+  ok: boolean;
+  provider: string;
+  hasKey: boolean;
+  keyOk: boolean;
+  balanceUsd: number | null;
+  canGenerateImage: boolean;
+  canGenerateVideo: boolean;
+  imageModel: string;
+  videoModel: string;
+  reason: string;
+}
+
 export interface SceneState {
   version: 1;
   characterId: string;
@@ -160,6 +208,14 @@ export interface ChatModelConfig {
   mediaMode?: ChatMediaMode;
   /** Endpoint de Automatic1111 + AnimateDiff para video. Vacio = servicio Kaggle 'sd'. */
   videoEndpointUrl?: string;
+  /** Proveedor de imagen/video. 'openrouter' = modelos de OpenRouter. */
+  mediaProvider?: MediaProvider;
+  /** Modelo de imagen de OpenRouter (ej. google/gemini-3.1-flash-image). */
+  openrouterImageModel?: string;
+  /** Modelo de video de OpenRouter (ej. google/gemini-omni-1.2-flash). */
+  openrouterVideoModel?: string;
+  /** Id del perfil de rol activo (data/prompt-profiles.json). */
+  promptProfile?: string;
 }
 
 export interface WavVoiceAsset {

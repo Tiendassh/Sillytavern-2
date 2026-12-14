@@ -27,6 +27,8 @@ import type {
   SavedChatMotorPreset,
   SavedImageMotorPreset,
   SavedTtsMotorPreset,
+  MediaProviderStatus,
+  PromptProfilesFile,
   ServerConfigInfo,
   TtsConfig,
 } from '../types/tavern';
@@ -65,6 +67,10 @@ interface SettingsViewProps {
   onRestoreStarterCami: () => Promise<void>;
   autodetectingModel?: boolean;
   onAutodetectModel?: (overrideBaseUrl?: string) => Promise<AutodetectChatResponse>;
+  promptProfiles?: PromptProfilesFile | null;
+  onSelectPromptProfile?: (profileId: string) => void;
+  mediaStatus?: MediaProviderStatus | null;
+  onRefreshMediaStatus?: () => void;
 }
 
 export function SettingsView({
@@ -85,6 +91,10 @@ export function SettingsView({
   onRestoreStarterCami,
   autodetectingModel = false,
   onAutodetectModel,
+  promptProfiles = null,
+  onSelectPromptProfile,
+  mediaStatus = null,
+  onRefreshMediaStatus,
 }: SettingsViewProps) {
   const fileRef = useRef<HTMLInputElement | null>(null);
   const [jsonDraft, setJsonDraft] = useState('');
@@ -1659,6 +1669,160 @@ export function SettingsView({
           </div>
         </section>
 
+        {/* Perfil de rol (data/prompt-profiles.json) */}
+        <section className="rounded-xl border border-slate-800 bg-[#131922] p-6 space-y-5">
+          <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+            <BookmarkPlus className="w-4 h-4 text-violet-300" />
+            <span>Perfil de rol</span>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-300 mb-1.5">
+              Perfil activo
+            </label>
+            <select
+              value={chatConfig.promptProfile || ''}
+              onChange={(e) => onSelectPromptProfile?.(e.target.value)}
+              className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
+            >
+              <option value="">Sin perfil (usar el system prompt actual)</option>
+              {(promptProfiles?.profiles || []).map((profile) => (
+                <option key={profile.id} value={profile.id}>
+                  {profile.name} · nivel {profile.level}
+                </option>
+              ))}
+            </select>
+            <p className="mt-1.5 text-[11px] text-slate-400">
+              Al elegir un perfil se aplican su system prompt, su nota posterior al historial y su
+              estilo visual para foto y video. Después podés editar los textos a mano.
+            </p>
+            {promptProfiles === null && (
+              <p className="mt-1.5 text-[11px] text-amber-300">
+                No pude leer los perfiles del servidor (¿falta data/prompt-profiles.json?).
+              </p>
+            )}
+          </div>
+
+          {(() => {
+            const selected = (promptProfiles?.profiles || []).find(
+              (profile) => profile.id === chatConfig.promptProfile
+            );
+            if (!selected) return null;
+            return (
+              <div className="rounded-lg border border-slate-800 bg-[#0d1117]/80 p-3 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-100">{selected.name}</span>
+                  <span className="text-[10px] uppercase tracking-wide text-violet-300">
+                    nivel {selected.level} · {selected.intensity}
+                  </span>
+                </div>
+                <p className="text-[11px] leading-relaxed text-slate-400">{selected.description}</p>
+                <p className="text-[11px] leading-relaxed text-slate-500 font-mono-tabular break-words">
+                  Estilo visual: {selected.mediaStyle}
+                </p>
+              </div>
+            );
+          })()}
+        </section>
+
+        {/* Proveedor de medios (OpenRouter) */}
+        <section className="rounded-xl border border-slate-800 bg-[#131922] p-6 space-y-5">
+          <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+            <ImageIcon className="w-4 h-4 text-violet-300" />
+            <span>Proveedor de medios · OpenRouter</span>
+          </div>
+
+          <div
+            className={`rounded-lg border p-3 text-xs space-y-1 ${
+              mediaStatus?.canGenerateImage
+                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
+                : 'border-amber-500/40 bg-amber-500/10 text-amber-200'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold">
+                {mediaStatus == null
+                  ? 'Sin datos del proveedor'
+                  : mediaStatus.canGenerateImage
+                    ? 'OpenRouter listo'
+                    : 'OpenRouter sin saldo para medios'}
+              </span>
+              <button
+                type="button"
+                onClick={() => onRefreshMediaStatus?.()}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[11px] font-semibold cursor-pointer"
+              >
+                <RotateCcw className="w-3 h-3" />
+                Revisar
+              </button>
+            </div>
+            <p className="leading-relaxed break-words">
+              {mediaStatus?.reason ||
+                'Tocá "Revisar" para consultar la clave y el saldo de OpenRouter.'}
+            </p>
+            {mediaStatus && typeof mediaStatus.balanceUsd === 'number' && (
+              <p className="text-[11px] opacity-80">
+                Saldo: US$ {mediaStatus.balanceUsd.toFixed(4)} · imagen: {mediaStatus.imageModel} ·
+                video: {mediaStatus.videoModel}
+              </p>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                Proveedor de imagen y video
+              </label>
+              <select
+                value={chatConfig.mediaProvider || 'openrouter'}
+                onChange={(e) =>
+                  onChangeChatConfig({
+                    mediaProvider: e.target.value as 'openrouter' | 'legacy',
+                  })
+                }
+                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
+              >
+                <option value="openrouter">OpenRouter (recomendado)</option>
+                <option value="legacy">Legacy: Automatic1111 / AnimateDiff (Kaggle)</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                Modelo de imagen (OpenRouter)
+              </label>
+              <input
+                type="text"
+                value={chatConfig.openrouterImageModel || ''}
+                onChange={(e) =>
+                  onChangeChatConfig({ openrouterImageModel: e.target.value })
+                }
+                placeholder="google/gemini-3.1-flash-image"
+                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
+              />
+            </div>
+
+            <div className="md:col-span-2">
+              <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                Modelo de video (OpenRouter)
+              </label>
+              <input
+                type="text"
+                value={chatConfig.openrouterVideoModel || ''}
+                onChange={(e) =>
+                  onChangeChatConfig({ openrouterVideoModel: e.target.value })
+                }
+                placeholder="google/gemini-omni-1.2-flash"
+                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
+              />
+              <p className="mt-1.5 text-[11px] text-slate-400">
+                Se usa para «Grabame un video» y «Generar avatar en video». Si el campo queda vacío
+                se usa google/gemini-omni-1.2-flash.
+              </p>
+            </div>
+          </div>
+        </section>
+
         {/* Medios del chat: imagen y video */}
         <section className="rounded-xl border border-slate-800 bg-[#131922] p-6 space-y-5">
           <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
@@ -1680,19 +1844,21 @@ export function SettingsView({
                 }
                 className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
               >
-                <option value="off">Sin medios (solo texto y voz)</option>
-                <option value="image">Solo imagen (comportamiento actual)</option>
-                <option value="video">Solo video (AnimateDiff)</option>
-                <option value="both">Imagen y video en el mismo chat</option>
+                <option value="off">Sin medios automáticos (solo texto y voz)</option>
+                <option value="image">Imagen automática en escenas</option>
+                <option value="video">Video automático (solo proveedor legacy)</option>
+                <option value="both">Imagen y video automáticos</option>
               </select>
               <p className="mt-1.5 text-[11px] text-slate-400">
-                Por defecto queda en "Solo imagen" para no cambiar el comportamiento actual.
+                Los botones «Mandame una foto», «Grabame un video» y «Generar avatar en video»
+                del chat funcionan siempre, sin importar este modo. El modo automático solo decide
+                si además se generan medios solos durante la conversación.
               </p>
             </div>
 
             <div>
               <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                URL de video (Automatic1111 + AnimateDiff)
+                URL de video del proveedor legacy (Automatic1111 + AnimateDiff)
               </label>
               <input
                 type="url"
