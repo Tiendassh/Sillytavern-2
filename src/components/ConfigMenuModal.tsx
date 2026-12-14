@@ -30,7 +30,6 @@ import type {
   ChatModelConfig,
   ChatProvider,
   ImageGenConfig,
-  ImageGenSource,
   ModelValidationResult,
   MotorPresetCollection,
   SceneState,
@@ -231,13 +230,6 @@ export function ConfigMenuModal({
   const [autodetectResult, setAutodetectResult] = useState<AutodetectChatResponse | null>(null);
   const [autodetectError, setAutodetectError] = useState<string | null>(null);
   const [modelValidation, setModelValidation] = useState<ModelValidationResult | null>(null);
-  const [testingSdModal, setTestingSdModal] = useState(false);
-  const [sdModalResult, setSdModalResult] = useState<{
-    ok: boolean;
-    message: string;
-    models?: string[];
-  } | null>(null);
-  const [newSdLabelModal, setNewSdLabelModal] = useState('');
 
   // Prompt tab state
   const [focusedPromptField, setFocusedPromptField] = useState<
@@ -1121,7 +1113,7 @@ export function ConfigMenuModal({
                               : 'bg-[#0d1117] border-slate-700 text-slate-200 hover:border-slate-500'
                           }`}
                         >
-                          Ollama / Llama / Kaggle
+                          Ollama / Llama local
                         </button>
                         <button
                           type="button"
@@ -1158,7 +1150,7 @@ export function ConfigMenuModal({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label className="block text-xs font-medium text-slate-300 mb-1">
-                        URL de Ollama / Kaggle / Cloudflare / OpenRouter
+                        URL de Ollama / OpenRouter
                       </label>
                       <input
                         type="url"
@@ -1169,7 +1161,7 @@ export function ConfigMenuModal({
                             customBaseUrl: e.target.value,
                           })
                         }
-                        placeholder="http://127.0.0.1:11434 o https://....trycloudflare.com"
+                        placeholder="http://127.0.0.1:11434"
                         className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
                       />
                     </div>
@@ -1236,7 +1228,7 @@ export function ConfigMenuModal({
                       Medios en el chat (imagen y/o video)
                     </h3>
                     <p className="text-xs text-slate-400 mt-0.5">
-                      Definí si la escena genera foto, video AnimateDiff o ambos. El default es solo imagen.
+                      Definí si la escena genera solo texto, solo imagen o imagen y video. El default es solo imagen.
                     </p>
                   </div>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -1255,215 +1247,23 @@ export function ConfigMenuModal({
                       >
                         <option value="off">Sin medios</option>
                         <option value="image">Solo imagen</option>
-                        <option value="video">Solo video (AnimateDiff)</option>
                         <option value="both">Imagen y video</option>
                       </select>
                     </div>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-300 mb-1">
-                        URL de video (vacía = servicio Kaggle "sd")
-                      </label>
-                      <input
-                        type="url"
-                        value={chatConfig.videoEndpointUrl || ''}
-                        onChange={(e) =>
-                          onChangeChatConfig({ videoEndpointUrl: e.target.value })
-                        }
-                        placeholder="https://....trycloudflare.com"
-                        className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
-                      />
-                    </div>
                   </div>
                 </section>
               )}
 
-              {/* Stable Diffusion / Automatic1111 (Colab) */}
-              {imageConfig && onChangeImageConfig && (
-                <section className="rounded-xl border border-slate-800 bg-[#131922] p-5 space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <h3 className="text-sm font-semibold text-slate-100">
-                        Stable Diffusion / Automatic1111 (Colab y Local)
-                      </h3>
-                      <p className="text-xs text-slate-400 mt-0.5">
-                        Tus enlaces de Colab/Cloudflare y Automatic1111 para generar fotos en escena y retratos.
-                      </p>
-                    </div>
-                    <span className="text-xs font-mono-tabular text-slate-300">
-                      {imageConfig.source === 'gemini'
-                        ? 'Gemini Imagen'
-                        : imageConfig.endpointUrl || 'Sin URL'}
-                    </span>
-                  </div>
-
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-xs font-medium text-slate-300 mb-1">
-                        Selector preguardado (Colab / Local / Gemini)
-                      </label>
-                      <select
-                        value={
-                          selectableImagePresets.find(
-                            (p) =>
-                              p.source === imageConfig.source &&
-                              (p.endpointUrl || '').trim().replace(/\/+$/, '') ===
-                                (imageConfig.endpointUrl || '').trim().replace(/\/+$/, '')
-                          )?.id || ''
-                        }
-                        onChange={(e) => {
-                          const found = selectableImagePresets.find((p) => p.id === e.target.value);
-                          if (!found) return;
-                          onChangeImageConfig({
-                            source: found.source,
-                            endpointUrl: found.endpointUrl,
-                            ...(found.width ? { width: found.width } : {}),
-                            ...(found.height ? { height: found.height } : {}),
-                            ...(found.steps ? { steps: found.steps } : {}),
-                            ...(found.cfgScale ? { cfgScale: found.cfgScale } : {}),
-                            ...(found.samplerName ? { samplerName: found.samplerName } : {}),
-                          });
-                          setSdModalResult(null);
-                        }}
-                        className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-violet-400"
-                      >
-                        <option value="">Personalizado / Manual</option>
-                        {selectableImagePresets.map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.label}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-medium text-slate-300 mb-1">
-                        Fuente de imagen
-                      </label>
-                      <select
-                        value={imageConfig.source}
-                        onChange={(e) =>
-                          onChangeImageConfig({ source: e.target.value as ImageGenSource })
-                        }
-                        className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-violet-400"
-                      >
-                        <option value="automatic1111">Automatic1111 / Stable Diffusion (Colab / Local)</option>
-                        <option value="auto">Automático (Automatic1111 si hay URL, sino Gemini)</option>
-                        <option value="gemini">Gemini Imagen integrado</option>
-                      </select>
-                    </div>
-                  </div>
-
-                  <div className="flex flex-col sm:flex-row gap-2">
-                    <input
-                      type="url"
-                      value={imageConfig.endpointUrl}
-                      onChange={(e) => onChangeImageConfig({ endpointUrl: e.target.value })}
-                      placeholder="https://....trycloudflare.com o http://127.0.0.1:7860"
-                      className="flex-1 rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
-                    />
-                    <button
-                      type="button"
-                      disabled={testingSdModal}
-                      onClick={() => {
-                        setTestingSdModal(true);
-                        setSdModalResult(null);
-                        void apiFetch('/api/photos/test', {
-                          method: 'POST',
-                          headers: { 'Content-Type': 'application/json' },
-                          body: JSON.stringify({ endpointUrl: imageConfig.endpointUrl.trim() }),
-                        })
-                          .then(async (r) => {
-                            const txt = await r.text();
-                            let d: { ok?: boolean; models?: string[]; error?: string } = {};
-                            try {
-                              d = JSON.parse(txt) as typeof d;
-                            } catch {
-                              throw new Error(`Respuesta no JSON (HTTP ${r.status}).`);
-                            }
-                            if (!r.ok || !d.ok) throw new Error(d.error || `HTTP ${r.status}`);
-                            const list = Array.isArray(d.models) ? d.models : [];
-                            setSdModalResult({
-                              ok: true,
-                              message:
-                                list.length > 0
-                                  ? `Automatic1111 conectado (200 OK). Modelos: ${list.length}.`
-                                  : 'Automatic1111 conectado (200 OK).',
-                              models: list,
-                            });
-                          })
-                          .catch((err) => {
-                            setSdModalResult({
-                              ok: false,
-                              message: err instanceof Error ? err.message : 'No se pudo conectar a Automatic1111.',
-                            });
-                          })
-                          .finally(() => setTestingSdModal(false));
-                      }}
-                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-violet-400 text-slate-950 hover:bg-violet-300 disabled:opacity-50 whitespace-nowrap cursor-pointer"
-                    >
-                      {testingSdModal ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
-                      <span>Probar SD (/sdapi/v1/sd-models)</span>
-                    </button>
-                  </div>
-
-                  {onChangeMotorPresets && (
-                    <div className="flex flex-wrap items-center gap-2">
-                      <input
-                        type="text"
-                        value={newSdLabelModal}
-                        onChange={(e) => setNewSdLabelModal(e.target.value)}
-                        placeholder="Etiqueta para guardar nueva URL de Colab..."
-                        className="flex-1 min-w-[200px] rounded-lg bg-[#0d1117] border border-slate-800 px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-violet-400"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const clean = imageConfig.endpointUrl.trim().replace(/\/+$/, '');
-                          if (!clean && imageConfig.source !== 'gemini') return;
-                          onChangeMotorPresets({
-                            ...motorPresets,
-                            imagePresets: [
-                              ...motorPresets.imagePresets,
-                              {
-                                id: `img-custom-${Date.now().toString(36)}`,
-                                label: newSdLabelModal.trim() || `Colab SD (${clean})`,
-                                source: imageConfig.source,
-                                endpointUrl: clean,
-                                width: imageConfig.width,
-                                height: imageConfig.height,
-                                steps: imageConfig.steps,
-                                cfgScale: imageConfig.cfgScale,
-                                samplerName: imageConfig.samplerName,
-                              },
-                            ],
-                          });
-                          setNewSdLabelModal('');
-                        }}
-                        className="px-3 py-1.5 text-xs font-medium rounded-lg border border-violet-400/40 bg-violet-400/10 text-violet-200 hover:bg-violet-400/20 cursor-pointer"
-                      >
-                        Guardar URL en selector
-                      </button>
-                    </div>
-                  )}
-
-                  {sdModalResult && (
-                    <div
-                      className={`rounded-lg border px-3.5 py-2.5 text-xs space-y-1 ${
-                        sdModalResult.ok
-                          ? 'border-emerald-700/60 bg-emerald-950/30 text-emerald-200'
-                          : 'border-red-800/70 bg-red-950/40 text-red-200'
-                      }`}
-                    >
-                      <p>{sdModalResult.message}</p>
-                      {sdModalResult.models && sdModalResult.models.length > 0 && (
-                        <p className="font-mono-tabular text-[11px] break-words">
-                          Checkpoints: {sdModalResult.models.join(' · ')}
-                        </p>
-                      )}
-                    </div>
-                  )}
-                </section>
-              )}
+              {/* Proveedor de imagen activo (el legacy por túnel ya no se ofrece) */}
+              <section className="rounded-xl border border-slate-800 bg-[#131922] p-5 space-y-3">
+                <h3 className="text-sm font-semibold text-slate-100">Imagen y video</h3>
+                <p className="text-xs leading-relaxed text-slate-400">
+                  La generación de imagen y video sale por <span className="text-slate-200">OpenRouter</span>.
+                  El proveedor legacy por túnel (Stable Diffusion en Colab) quedó desactivado: su túnel está
+                  muerto y no se ofrece en el panel. Los botones del chat aparecen solo si el proveedor está
+                  operativo (lo decide GET /api/media/status).
+                </p>
+              </section>
 
               {/* Pull New Model */}
               <section className="rounded-xl border border-slate-800 bg-[#131922] p-5 space-y-4">

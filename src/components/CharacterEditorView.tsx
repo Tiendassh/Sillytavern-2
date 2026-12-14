@@ -259,7 +259,7 @@ export function CharacterEditorView({
               Personajes, Mundo Enlazado y Voz .wav
             </h1>
             <p className="mt-1 text-sm text-slate-400">
-              Todo en un solo lugar: edita el personaje, elige su mundo y súbele un archivo .wav para Chatterbox.
+              Todo en un solo lugar: edita el personaje, elige su mundo y súbele un archivo .wav con su voz.
             </p>
           </div>
 
@@ -467,7 +467,7 @@ export function CharacterEditorView({
                         });
                       }}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border border-violet-400/50 bg-violet-400/15 text-violet-200 hover:bg-violet-400/25 cursor-pointer disabled:opacity-50"
-                      title="Generar close-up portrait con Automatic1111 o Gemini"
+                      title="Generar close-up portrait con OpenRouter o Gemini"
                     >
                       {generatingPortrait ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -714,15 +714,15 @@ export function CharacterEditorView({
             </div>
           </div>
 
-          {/* Chatterbox WAV Voice Profile */}
+          {/* Perfil de voz en .wav */}
           <div className="pt-5 border-t border-slate-800 space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div>
                 <h3 className="font-display text-sm font-semibold text-slate-100">
-                  03. Voz del Personaje (Chatterbox archivo .wav)
+                  03. Voz del Personaje (archivo .wav)
                 </h3>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Sube un audio .wav limpio (5 a 15 segundos) para clonar la voz con Chatterbox.
+                  Sube un audio .wav limpio (5 a 15 segundos) para clonar la voz en el servidor de voz.
                 </p>
               </div>
               <button
@@ -846,7 +846,7 @@ export function CharacterEditorView({
                   className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
                 >
                   {renderVoices.length > 0 && (
-                    <optgroup label="Render · Chatterbox / Replicate (Clonadas)">
+                    <optgroup label="Render · voces clonadas">
                       {renderVoices.map((v) => (
                         <option key={v.id} value={v.id}>
                           {v.name} (Render)

@@ -210,7 +210,7 @@ export const BUILTIN_CHAT_PRESETS: SavedChatMotorPreset[] = [
 export const BUILTIN_IMAGE_PRESETS: SavedImageMotorPreset[] = [
   {
     id: 'img-kaggle-sd',
-    label: 'Kaggle SD (túnel)',
+    label: 'Retrato 832×1216 (legacy, oculto)',
     source: 'automatic1111',
     endpointUrl: '',
     width: 832,
@@ -222,7 +222,7 @@ export const BUILTIN_IMAGE_PRESETS: SavedImageMotorPreset[] = [
   },
   {
     id: 'img-kaggle-generator',
-    label: 'Kaggle generador rápido',
+    label: 'Borrador 768×1024 (legacy, oculto)',
     source: 'automatic1111',
     endpointUrl: '',
     width: 768,
@@ -234,7 +234,7 @@ export const BUILTIN_IMAGE_PRESETS: SavedImageMotorPreset[] = [
   },
   {
     id: 'img-a1111-local',
-    label: 'Automatic1111 local (http://127.0.0.1:7860)',
+    label: 'SD local 7860 (legacy, oculto)',
     source: 'automatic1111',
     endpointUrl: 'http://127.0.0.1:7860',
     width: 832,
@@ -263,7 +263,7 @@ export const BUILTIN_TTS_PRESETS: SavedTtsMotorPreset[] = [
   },
   {
     id: 'tts-chatterbox-local',
-    label: 'Chatterbox Local (http://127.0.0.1:8004)',
+    label: 'Piper local (http://127.0.0.1:8004)',
     engineMode: 'chatterbox',
     endpointUrl: 'http://127.0.0.1:8004',
     isBuiltin: true,
