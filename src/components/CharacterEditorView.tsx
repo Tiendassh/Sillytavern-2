@@ -671,6 +671,42 @@ export function CharacterEditorView({
 
           <div>
             <label className="block text-xs font-medium text-slate-300 mb-1.5">
+              Diálogos de ejemplo (opcional)
+            </label>
+            <textarea
+              value={character.exampleDialogs ?? character.exampleDialogue ?? ''}
+              onChange={(e) =>
+                onUpdateCharacter({ exampleDialogs: e.target.value })
+              }
+              rows={5}
+              placeholder={'3 a 5 intercambios que muestren cómo habla y reacciona.\nEjemplo:\n{{user}}: Llegaste tarde otra vez.\n{{char}}: *Deja el paraguas en el piso.* "Y vos me esperaste. Qué detalle."'}
+              className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-violet-400 font-mono-tabular"
+            />
+            <p className="mt-1.5 text-[11px] text-slate-400">
+              Se agrega al prompt después del escenario: el modelo copia el registro y el ritmo,
+              no el contenido. Usá 3 a 5 intercambios en formato {'{{user}}'}: ... / {'{{char}}'}: ...
+            </p>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-300 mb-1.5">
+              Nota del autor (opcional)
+            </label>
+            <textarea
+              value={character.authorNote ?? ''}
+              onChange={(e) => onUpdateCharacter({ authorNote: e.target.value })}
+              rows={4}
+              placeholder={'Instrucciones de esta sesión que el modelo debe recordar.\nEjemplo: Tono irónico y bajo, sin dramatismo. Están en una reconciliación y ella vino a decir algo importante. No cerrar la escena.'}
+              className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-violet-400"
+            />
+            <p className="mt-1.5 text-[11px] text-slate-400">
+              Va como último bloque del system prompt, marcado como prioritario: tono, giro de
+              trama o estado emocional que tiene que sostener toda la charla.
+            </p>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-300 mb-1.5">
               Primer saludo al abrir el chat (usa {'{{user}}'} para nombrar a {userPersona.name})
             </label>
             <textarea

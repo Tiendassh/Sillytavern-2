@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Menu, Plus, Search, Settings, X } from 'lucide-react';
+import { Menu, Plus, Search, Settings, Upload, X } from 'lucide-react';
 import type {
   AutodetectChatResponse,
   CharacterCard,
@@ -118,6 +118,10 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('chat');
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [charSearch, setCharSearch] = useState('');
+  const importCardInputRef = useRef<HTMLInputElement | null>(null);
+  const [importStatus, setImportStatus] = useState<
+    { kind: 'ok' | 'error'; text: string } | null
+  >(null);
 
   const [characters, setCharacters] = useState<CharacterCard[]>(() =>
     readStored(STORAGE_KEYS.characters, PRESET_CHARACTERS)
@@ -1016,6 +1020,8 @@ export default function App() {
             personality: char.personality,
             scenario: char.scenario,
             exampleDialogue: char.exampleDialogue,
+            exampleDialogs: char.exampleDialogs ?? char.exampleDialogue,
+            authorNote: char.authorNote,
             systemPrompt: char.systemPrompt,
           },
           userPersona: {
@@ -1842,6 +1848,40 @@ export default function App() {
     setActiveTab('characters');
   };
 
+  const handleImportCharacterCard = async (file: File) => {
+    setImportStatus(null);
+    const form = new FormData();
+    form.append('file', file);
+    try {
+      const res = await apiFetch('/api/characters/import', {
+        method: 'POST',
+        body: form,
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        character?: CharacterCard;
+        error?: string;
+      };
+      if (!res.ok || !data.ok || !data.character) {
+        throw new Error(data.error || `No se pudo importar (HTTP ${res.status}).`);
+      }
+      const imported = data.character;
+      setCharacters((prev) => [imported, ...prev.filter((c) => c.id !== imported.id)]);
+      setActiveCharId(imported.id);
+      setActiveTab('characters');
+      setImportStatus({
+        kind: 'ok',
+        text: `«${imported.name}» importado con su avatar, diálogos de ejemplo y nota del autor.`,
+      });
+    } catch (err) {
+      setImportStatus({
+        kind: 'error',
+        text:
+          err instanceof Error ? err.message : 'No se pudo importar la tarjeta.',
+      });
+    }
+  };
+
   const handleImportJsonBundleOrCard = (rawJson: string) => {
     const bundle = parseUnifiedWorkspaceJson(rawJson);
     applyBundleState(bundle);
@@ -2117,6 +2157,27 @@ export default function App() {
           >
             <Settings className="w-4 h-4" />
             <span className="hidden md:inline">Configurar</span>
+          </button>
+          <input
+            ref={importCardInputRef}
+            type="file"
+            accept=".json,.png,application/json,image/png"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              e.target.value = '';
+              if (file) void handleImportCharacterCard(file);
+            }}
+          />
+          <button
+            type="button"
+            onClick={() => importCardInputRef.current?.click()}
+            className="inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-700 bg-[#151c28] text-slate-200 hover:border-violet-400/60 hover:text-violet-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            aria-label="Importar personaje"
+            title="Importar tarjeta de personaje (.json o .png con metadatos)"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Importar personaje</span>
           </button>
           <button
             type="button"
@@ -2450,6 +2511,31 @@ export default function App() {
         sessions={sessions}
         contextDepth={chatConfig.contextDepth}
       />
+
+      {importStatus && (
+        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 max-w-[92vw] sm:max-w-md">
+          <div
+            className={
+              'rounded-lg border px-3.5 py-2.5 text-xs shadow-lg backdrop-blur ' +
+              (importStatus.kind === 'ok'
+                ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-100'
+                : 'border-rose-400/40 bg-rose-500/15 text-rose-100')
+            }
+          >
+            <div className="flex items-start gap-2">
+              <span className="flex-1">{importStatus.text}</span>
+              <button
+                type="button"
+                onClick={() => setImportStatus(null)}
+                className="text-slate-300 hover:text-white cursor-pointer"
+                aria-label="Cerrar aviso"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <FullscreenImageVisor
         isOpen={avatarVisorOpen}

@@ -34,6 +34,10 @@ export interface CharacterCard {
   scenario: string;
   firstMessage: string;
   exampleDialogue: string;
+  /** Bloque de diálogos de ejemplo (formato {{user}}: / {{char}}:). */
+  exampleDialogs?: string;
+  /** Nota del autor: instrucciones de sesión que el modelo debe recordar. */
+  authorNote?: string;
   systemPrompt: string;
   worldId: string;
   voiceWavFile: string;

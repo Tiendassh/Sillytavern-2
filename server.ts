@@ -2,6 +2,8 @@ import dotenv from 'dotenv';
 dotenv.config({ override: true });
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
+import multer from 'multer';
 import dns from 'node:dns/promises';
 import net from 'node:net';
 import os from 'node:os';
@@ -1599,6 +1601,10 @@ interface IncomingCharacter {
   personality?: string;
   scenario?: string;
   exampleDialogue?: string;
+  /** Bloque nuevo de diálogos de ejemplo. */
+  exampleDialogs?: string;
+  /** Nota del autor: instrucciones de sesión, va al final del system prompt. */
+  authorNote?: string;
   systemPrompt?: string;
 }
 
@@ -1707,6 +1713,21 @@ function buildSystemInstruction(
         `Escena: ${applyMacros(body.character.scenario.trim(), charName, userName).slice(0, 240)}`
       );
     }
+    const compactExamples = (
+      body.character?.exampleDialogs ||
+      body.character?.exampleDialogue ||
+      ''
+    ).trim();
+    if (compactExamples) {
+      parts.push(
+        `Ejemplo de diálogo:\n${applyMacros(compactExamples, charName, userName).slice(0, 700)}`
+      );
+    }
+    if (body.character?.authorNote?.trim()) {
+      parts.push(
+        `Nota del autor (prioridad): ${applyMacros(body.character.authorNote.trim(), charName, userName).slice(0, 400)}`
+      );
+    }
     return parts.join('\n\n');
   }
 
@@ -1737,6 +1758,17 @@ function buildSystemInstruction(
   if (body.character?.scenario?.trim()) {
     parts.push(
       `Escenario actual:\n${applyMacros(body.character.scenario.trim(), charName, userName)}`
+    );
+  }
+
+  const exampleDialogsBlock = (
+    body.character?.exampleDialogs ||
+    body.character?.exampleDialogue ||
+    ''
+  ).trim();
+  if (exampleDialogsBlock) {
+    parts.push(
+      `Diálogos de ejemplo (imitá el registro y el ritmo, no los copies textualmente):\n${applyMacros(exampleDialogsBlock, charName, userName)}`
     );
   }
 
@@ -1801,9 +1833,9 @@ function buildSystemInstruction(
     parts.push(`Datos del Mundo:\n${loreText}`);
   }
 
-  if (body.character?.exampleDialogue?.trim()) {
+  if (body.character?.authorNote?.trim()) {
     parts.push(
-      `Ejemplo de diálogo:\n${applyMacros(body.character.exampleDialogue.trim(), charName, userName)}`
+      `### NOTA DEL AUTOR (instrucciones de esta sesión; tienen prioridad sobre el resto)\n${applyMacros(body.character.authorNote.trim(), charName, userName)}`
     );
   }
 
@@ -2857,7 +2889,17 @@ async function startServer(): Promise<void> {
         res.status(400).json({ error: 'El cuerpo del workspace JSON es inválido.' });
         return;
       }
-      fs.writeFileSync(workspaceFile, JSON.stringify(body, null, 2), 'utf-8');
+      // GET /api/workspace devuelve { workspace: {...} }: si alguien reenvía ese
+      // sobre tal cual, se desanida para no duplicar el nivel en el archivo.
+      const onlyKey = Object.keys(body as Record<string, unknown>);
+      const payload =
+        onlyKey.length === 1 &&
+        onlyKey[0] === 'workspace' &&
+        (body as Record<string, unknown>).workspace &&
+        typeof (body as Record<string, unknown>).workspace === 'object'
+          ? ((body as Record<string, unknown>).workspace as Record<string, unknown>)
+          : body;
+      fs.writeFileSync(workspaceFile, JSON.stringify(payload, null, 2), 'utf-8');
       res.json({ ok: true });
     } catch (err) {
       res.status(500).json({
@@ -5144,6 +5186,316 @@ async function startServer(): Promise<void> {
       }
     }
     res.json({ ok: true });
+  });
+
+  /* ---------------------------------------------------------------------
+     Importación / exportación de tarjetas de personaje (SillyTavern v2).
+     - JSON plano o { spec: 'chara_card_v2', data: {...} }
+     - PNG con chunk tEXt/zTXt/iTXt `chara` o `ccv3` (base64 JSON)
+     Solo node:zlib + Buffer, sin dependencias extra para leer PNG.
+     --------------------------------------------------------------------- */
+  const cardUpload = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 10 * 1024 * 1024, files: 1 },
+  });
+
+  type CardRecord = Record<string, unknown>;
+
+  const cardStr = (value: unknown): string =>
+    typeof value === 'string' ? value.trim() : '';
+
+  const pngTextChunk = (buf: Buffer, keys: string[]): string | null => {
+    if (buf.length < 16 || buf.readUInt32BE(0) !== 0x89504e47) return null;
+    let offset = 8;
+    while (offset + 12 <= buf.length) {
+      const length = buf.readUInt32BE(offset);
+      const type = buf.toString('ascii', offset + 4, offset + 8);
+      const dataStart = offset + 8;
+      const dataEnd = dataStart + length;
+      if (dataEnd + 4 > buf.length) break;
+      if (type === 'tEXt' || type === 'zTXt' || type === 'iTXt') {
+        const chunk = buf.subarray(dataStart, dataEnd);
+        const zero = chunk.indexOf(0);
+        if (zero > 0 && keys.includes(chunk.subarray(0, zero).toString('latin1'))) {
+          try {
+            let payload: Buffer | null = null;
+            if (type === 'tEXt') {
+              payload = chunk.subarray(zero + 1);
+            } else if (type === 'zTXt') {
+              payload = zlib.inflateSync(chunk.subarray(zero + 2));
+            } else {
+              const compressed = chunk[zero + 1] === 1;
+              let cursor = zero + 3;
+              cursor = chunk.indexOf(0, cursor) + 1; // idioma
+              cursor = chunk.indexOf(0, cursor) + 1; // texto traducido
+              const body = chunk.subarray(cursor);
+              payload = compressed ? zlib.inflateSync(body) : body;
+            }
+            const text = payload ? payload.toString('utf-8').trim() : '';
+            if (text) return text;
+          } catch {
+            // chunk corrupto: seguir buscando
+          }
+        }
+      }
+      if (type === 'IEND') break;
+      offset = dataEnd + 4;
+    }
+    return null;
+  };
+
+  const parseCardPayload = (raw: string): CardRecord | null => {
+    const attempts = [raw.trim()];
+    const b64 = raw.replace(/\s+/g, '');
+    if (/^[A-Za-z0-9+/=]+$/.test(b64)) {
+      try {
+        attempts.push(Buffer.from(b64, 'base64').toString('utf-8'));
+      } catch {
+        // ignorar
+      }
+    }
+    for (const candidate of attempts) {
+      try {
+        const parsed = JSON.parse(candidate);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const obj = parsed as CardRecord;
+          const data =
+            obj.data && typeof obj.data === 'object'
+              ? (obj.data as CardRecord)
+              : obj;
+          return data;
+        }
+      } catch {
+        // probar el siguiente formato
+      }
+    }
+    return null;
+  };
+
+  const readWorkspaceDoc = (file: string): { root: CardRecord; body: CardRecord } => {
+    if (!fs.existsSync(file)) return { root: {}, body: {} };
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf-8')) as CardRecord;
+    const wrapped =
+      parsed && typeof parsed === 'object' && parsed.workspace &&
+      typeof parsed.workspace === 'object'
+        ? (parsed.workspace as CardRecord)
+        : parsed;
+    return { root: parsed, body: wrapped };
+  };
+
+  const saveWorkspaceDoc = (
+    file: string,
+    root: CardRecord,
+    body: CardRecord
+  ): void => {
+    const wrapped =
+      root && typeof root === 'object' && root.workspace && typeof root.workspace === 'object';
+    const out = wrapped ? { ...root, workspace: body } : body;
+    const tmp = `${file}.tmp-${Date.now()}`;
+    fs.writeFileSync(tmp, JSON.stringify(out, null, 2), 'utf-8');
+    fs.renameSync(tmp, file);
+  };
+
+  const cardToCharacter = (
+    data: CardRecord,
+    avatarUrl: string,
+    worldId: string
+  ): CharacterCard => {
+    const name = cardStr(data.name) || cardStr(data.char_name) || 'Personaje importado';
+    const mesExample =
+      cardStr(data.mes_example) ||
+      cardStr(data.example_dialogue) ||
+      cardStr(data.exampleDialogs);
+    const creatorNotes = cardStr(data.creator_notes);
+    const postHistory = cardStr(data.post_history_instructions);
+    return {
+      id: `char-${Date.now().toString(36)}`,
+      name,
+      tagline:
+        (cardStr(data.tagline) || creatorNotes).slice(0, 72) || 'Personaje importado',
+      avatar: avatarUrl || cardStr(data.avatar),
+      description:
+        cardStr(data.description) || cardStr(data.descripcion) || '',
+      personality:
+        cardStr(data.personality) || cardStr(data.personalidad) || '',
+      scenario: cardStr(data.scenario) || cardStr(data.escenario) || '',
+      firstMessage:
+        cardStr(data.first_mes) || cardStr(data.greeting) || cardStr(data.saludo),
+      exampleDialogue: mesExample,
+      exampleDialogs: mesExample,
+      authorNote: postHistory || creatorNotes,
+      systemPrompt: cardStr(data.system_prompt) || cardStr(data.systemPrompt),
+      worldId,
+      voiceWavFile: '',
+      voiceId: process.env.DEFAULT_VOICE?.trim() || 'camila-ar',
+      voiceSpeed: 1,
+      voiceExaggeration: 0.5,
+      voiceCfgWeight: 0.5,
+    };
+  };
+
+  app.post(
+    '/api/characters/import',
+    (req: Request, res: Response, next: NextFunction) => {
+      cardUpload.single('file')(req, res, (err: unknown) => {
+        if (err) {
+          const message =
+            err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE'
+              ? 'La tarjeta supera el límite de 10 MB.'
+              : 'No se pudo leer el archivo subido.';
+          res.status(400).json({ error: message });
+          return;
+        }
+        next();
+      });
+    },
+    (req: Request, res: Response) => {
+      try {
+        ensureDataDirs();
+        const file = (req as Request & { file?: Express.Multer.File }).file;
+        if (!file || !file.buffer || file.buffer.length < 8) {
+          res.status(400).json({ error: 'Falta el archivo de la tarjeta (campo "file").' });
+          return;
+        }
+        const isPng =
+          file.buffer.readUInt32BE(0) === 0x89504e47;
+        let data: CardRecord | null = null;
+        let avatarUrl = '';
+
+        if (isPng) {
+          const rawChunk =
+            pngTextChunk(file.buffer, ['ccv3']) ||
+            pngTextChunk(file.buffer, ['chara']);
+          if (!rawChunk) {
+            res.status(400).json({
+              error: 'El PNG no tiene metadatos de personaje (chunk chara/ccv3).',
+            });
+            return;
+          }
+          data = parseCardPayload(rawChunk);
+          if (!data) {
+            res.status(400).json({ error: 'Los metadatos del PNG no son una tarjeta válida.' });
+            return;
+          }
+          const filename = sanitizeAvatarFilename(`${cardStr(data.name) || 'tarjeta'}.png`);
+          fs.writeFileSync(path.join(AVATARS_DIR, filename), file.buffer);
+          avatarUrl = `/api/avatars/file/${encodeURIComponent(filename)}`;
+        } else {
+          const text = file.buffer.toString('utf-8');
+          data = parseCardPayload(text);
+          if (!data) {
+            res.status(400).json({
+              error: 'El archivo no es un JSON de personaje válido (ni .png con metadatos).',
+            });
+            return;
+          }
+          const avatarField = cardStr(data.avatar);
+          if (avatarField.startsWith('data:image/')) {
+            const b64 = avatarField.split(',', 2)[1] || '';
+            const blob = Buffer.from(b64, 'base64');
+            if (blob.length > 50) {
+              const filename = sanitizeAvatarFilename(`${cardStr(data.name) || 'tarjeta'}.png`);
+              fs.writeFileSync(path.join(AVATARS_DIR, filename), blob);
+              avatarUrl = `/api/avatars/file/${encodeURIComponent(filename)}`;
+            }
+          }
+        }
+
+        const { workspaceFile } = getScopedFiles(
+          res.locals.telegramUserId as number | undefined
+        );
+        const { root, body } = readWorkspaceDoc(workspaceFile);
+        const mundos = Array.isArray(body.mundos) ? (body.mundos as CardRecord[]) : [];
+        const firstWorldId = cardStr(mundos[0]?.id);
+        const character = cardToCharacter(data, avatarUrl, firstWorldId);
+        const personajes = Array.isArray(body.personajes)
+          ? (body.personajes as CardRecord[])
+          : [];
+        const nextPersonajes: CardRecord[] = [
+          ...personajes,
+          character as unknown as CardRecord,
+        ];
+        const nextBody: CardRecord = {
+          version: typeof body.version === 'number' ? body.version : 1,
+          usuario: body.usuario,
+          mundos,
+          personajes: nextPersonajes,
+          chats:
+            body.chats && typeof body.chats === 'object' ? body.chats : {},
+          personajeActivoId: character.id,
+        };
+        saveWorkspaceDoc(workspaceFile, root, nextBody);
+
+        res.json({
+          ok: true,
+          character,
+          total: nextPersonajes.length,
+          source: isPng ? 'png' : 'json',
+        });
+      } catch (err) {
+        res.status(500).json({
+          error:
+            err instanceof Error
+              ? `No se pudo importar la tarjeta: ${err.message}`
+              : 'No se pudo importar la tarjeta.',
+        });
+      }
+    }
+  );
+
+  app.get('/api/characters/:id/export', (req: Request, res: Response) => {
+    try {
+      const { workspaceFile } = getScopedFiles(
+        res.locals.telegramUserId as number | undefined
+      );
+      const { body } = readWorkspaceDoc(workspaceFile);
+      const personajes = Array.isArray(body.personajes)
+        ? (body.personajes as CardRecord[])
+        : [];
+      const found = personajes.find((c) => cardStr(c.id) === req.params.id);
+      if (!found) {
+        res.status(404).json({ error: 'Personaje no encontrado.' });
+        return;
+      }
+      const char = found as unknown as CharacterCard;
+      const mundos = Array.isArray(body.mundos) ? (body.mundos as CardRecord[]) : [];
+      const world = mundos.find((w) => cardStr(w.id) === char.worldId);
+      const card = {
+        spec: 'chara_card_v2',
+        spec_version: '2.0',
+        data: {
+          name: char.name,
+          description: char.description || '',
+          personality: char.personality || '',
+          scenario: char.scenario || '',
+          first_mes: char.firstMessage || '',
+          mes_example: char.exampleDialogs ?? char.exampleDialogue ?? '',
+          creator_notes: char.tagline || '',
+          post_history_instructions: char.authorNote || '',
+          system_prompt: char.systemPrompt || '',
+          avatar: 'none',
+          tags: [],
+          extensions: {
+            world: world ? cardStr(world.name) : '',
+            chatterbox_voice: {
+              voiceWavFile: char.voiceWavFile,
+              voiceId: char.voiceId,
+              voiceSpeed: char.voiceSpeed,
+              voiceExaggeration: char.voiceExaggeration,
+              voiceCfgWeight: char.voiceCfgWeight,
+            },
+          },
+        },
+      };
+      const safeName = char.name.replace(/[^a-z0-9_-]+/gi, '-').toLowerCase() || 'personaje';
+      res.setHeader('Content-Disposition', `attachment; filename="${safeName}-v2.json"`);
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.send(JSON.stringify(card, null, 2));
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'No se pudo exportar la tarjeta.',
+      });
+    }
   });
 
   // Persistent avatar image uploads
