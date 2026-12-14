@@ -176,6 +176,8 @@ export interface ChatMessage {
   type?: 'text' | 'photo' | 'video';
   photo?: PhotoMessageData;
   video?: VideoMessageData;
+  /** Mensaje temporal mientras se genera una foto pedida en el chat. */
+  photoPending?: boolean;
   swipes: string[];
   swipeIndex: number;
   timestamp: number;

@@ -202,6 +202,100 @@ function normalizeTextForCompare(s: string): string {
     .trim();
 }
 
+export interface PhotoRequestParse {
+  isPhotoRequest: boolean;
+  /** Encuadre pedido, en español, para el prompt de imagen. */
+  shot: string;
+  /** Lugar detectado en el mensaje (vacío = usar sceneState). */
+  lugar: string;
+  /** Ropa/outfit detectado en el mensaje (vacío = usar sceneState). */
+  ropa: string;
+  /** Etiqueta corta para la galería. */
+  etiqueta: string;
+  matched?: string;
+}
+
+/**
+ * Detección bilingüe (ES/EN) de pedido de foto en el mensaje del usuario.
+ * Extrae encuadre, lugar y ropa sin volcar el texto crudo al prompt de imagen.
+ */
+export function parsePhotoRequest(rawText: string): PhotoRequestParse {
+  const norm = normalizeTextForCompare(rawText || '').replace(/\s+/g, ' ');
+  const empty: PhotoRequestParse = {
+    isPhotoRequest: false,
+    shot: 'selfie en primer plano medio',
+    lugar: '',
+    ropa: '',
+    etiqueta: 'selfie',
+  };
+  if (!norm) return empty;
+
+  const esAsk =
+    /\b(manda(?:me|te|rme|rte)?|pasa(?:me|rme)?|envia(?:me|rme)?|enviame|sacate|sacate una|toma(?:te|rte)?|mostra(?:me|l)?|muestra(?:me)?|dejame ver|quiero ver|quisiera ver|puedo ver|verte|como estas vestid[ao]|que tenes puesto)\b/.test(
+      norm
+    );
+  const esPhoto = /\b(foto|fotos|selfie|imagen|pic|fotito|fotografia)\b/.test(norm);
+  const enAsk =
+    /\b(send(?: me)?|show(?: me)?|can i see|let me see|i want to see|i wanna see|pic of you|photo of you|what are you wearing)\b/.test(
+      norm
+    );
+  const enPhoto = /\b(selfie|pic|picture|photo|image)\b/.test(norm);
+  const esPhotoOfYou =
+    /\b(una foto tuya|foto tuya|verte ahora|mostrame algo|mandame algo)\b/.test(norm);
+
+  const isPhotoRequest =
+    (esAsk && (esPhoto || esPhotoOfYou)) ||
+    (enAsk && enPhoto) ||
+    esPhotoOfYou;
+
+  if (!isPhotoRequest) return empty;
+
+  let shot = 'selfie en primer plano medio';
+  if (/\b(cuerpo entero|de cuerpo completo|full body)\b/.test(norm)) {
+    shot = 'plano de cuerpo entero';
+  } else if (/\b(primer plano|close up|closeup|de cerca)\b/.test(norm)) {
+    shot = 'primer plano de rostro';
+  } else if (/\b(de espaldas|from behind|back shot)\b/.test(norm)) {
+    shot = 'plano de espaldas';
+  } else if (/\b(acostad[ao]|en la cama|lying)\b/.test(norm)) {
+    shot = 'plano medio acostada, cámara desde arriba';
+  } else if (/\b(espejo|mirror)\b/.test(norm)) {
+    shot = 'selfie frente al espejo';
+  }
+
+  const lugares: Array<[RegExp, string]> = [
+    [/\b(en la cama|in bed)\b/, 'en la cama'],
+    [/\b(en el bano|in the bathroom|bano)\b/, 'en el baño'],
+    [/\b(en la ducha|in the shower|ducha)\b/, 'en la ducha'],
+    [/\b(en el bar|at the bar)\b/, 'en el bar'],
+    [/\b(en casa|at home|en mi casa|en tu casa)\b/, 'en casa'],
+    [/\b(afuera|outside|en la calle|street)\b/, 'afuera, en la calle'],
+    [/\b(en la playa|at the beach|playa)\b/, 'en la playa'],
+    [/\b(en el trabajo|at work|oficina|office)\b/, 'en el trabajo'],
+  ];
+  const lugar = lugares.find(([re]) => re.test(norm))?.[1] || '';
+
+  let ropa = '';
+  if (/\b(ropa interior|underwear|lingerie|lenceria)\b/.test(norm)) ropa = 'ropa interior';
+  else if (/\b(sin remera|sin camisa|shirtless|topless)\b/.test(norm)) ropa = 'sin remera';
+  else if (/\b(en toalla|in a towel|toalla)\b/.test(norm)) ropa = 'en toalla';
+  else if (/\b(con mi camisa|my shirt)\b/.test(norm)) ropa = 'con una camisa prestada';
+  else if (/\b(en pijama|in pajamas|pijama)\b/.test(norm)) ropa = 'en pijama';
+  else if (/\b(desnud[ao]|naked|nude)\b/.test(norm)) ropa = 'sin ropa';
+
+  const etiqueta = /\b(espejo|mirror)\b/.test(norm)
+    ? 'espejo'
+    : ropa === 'sin ropa'
+      ? 'desnuda'
+      : ropa === 'ropa interior'
+        ? 'ropa interior'
+        : lugar === 'en la cama'
+          ? 'en la cama'
+          : 'selfie';
+
+  return { isPhotoRequest: true, shot, lugar, ropa, etiqueta, matched: norm.slice(0, 80) };
+}
+
 function conflictsWithFixedProfileFields(
   candidate: string,
   profile: UserProfile
@@ -931,6 +1025,18 @@ export function evaluatePhotoTrigger(params: {
 
   const signals = extractSceneSignals(`${userMessage}\n${assistantReply}`);
 
+  // Pedido explícito (ES/EN) gana incluso al enfriamiento: si el usuario pide
+  // una foto concreta, se genera en ese turno.
+  const parsedRequest = parsePhotoRequest(userMessage);
+  if (parsedRequest.isPhotoRequest) {
+    return {
+      shouldTrigger: true,
+      trigger: 'explicit',
+      reason: 'Pedido explícito del usuario.',
+      signals,
+    };
+  }
+
   // Acceptance Criterion 4: NEVER generate a photo before the 8-turn cooldown finishes
   if (
     sceneState.hasSentPhotoBefore &&
@@ -939,21 +1045,6 @@ export function evaluatePhotoTrigger(params: {
     return {
       shouldTrigger: false,
       reason: `Enfriamiento activo (${sceneState.turnsSinceLastPhoto}/${PHOTO_COOLDOWN_TURNS} turnos).`,
-      signals,
-    };
-  }
-
-  const userNorm = normalizeTextForCompare(userMessage);
-  const explicitRequest =
-    /\b(manda(?:me)?|pasa(?:me)?|envia(?:me)?|sacate|toma(?:te)?|quiero ver|mostra(?:me)?)\b[\s\S]{0,30}\b(foto|selfie|imagen|pic)\b/i.test(
-      userNorm
-    ) || /\b(una foto tuya|como estas vestida|verte ahora)\b/i.test(userNorm);
-
-  if (explicitRequest) {
-    return {
-      shouldTrigger: true,
-      trigger: 'explicit',
-      reason: 'Pedido explícito del usuario.',
       signals,
     };
   }

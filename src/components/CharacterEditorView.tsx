@@ -3,6 +3,7 @@ import {
   Camera,
   Download,
   Globe,
+  Images,
   Loader2,
   Plus,
   Trash2,
@@ -42,6 +43,7 @@ interface CharacterEditorViewProps {
   onTestCharacterVoice: (character: CharacterCard) => void;
   generatingPortrait?: boolean;
   onGeneratePortrait?: (character: CharacterCard) => Promise<string | void>;
+  onOpenGallery?: (character: CharacterCard) => void;
 }
 
 export function CharacterEditorView({
@@ -60,6 +62,7 @@ export function CharacterEditorView({
   onTestCharacterVoice,
   generatingPortrait = false,
   onGeneratePortrait,
+  onOpenGallery,
 }: CharacterEditorViewProps) {
   const jsonInputRef = useRef<HTMLInputElement | null>(null);
   const wavInputRef = useRef<HTMLInputElement | null>(null);
@@ -80,7 +83,7 @@ export function CharacterEditorView({
   const [cloningToEleven, setCloningToEleven] = useState(false);
   const [elevenCloneMsg, setElevenCloneMsg] = useState<string | null>(null);
   const [renderVoices, setRenderVoices] = useState<
-    Array<{ id: string; name: string; cloningEngine: string }>
+    Array<{ id: string; name: string; aliases?: string[]; cloningEngine: string }>
   >([]);
 
   const loadElevenVoices = async (refresh = false) => {
@@ -109,7 +112,7 @@ export function CharacterEditorView({
       const res = await apiFetch('/api/render/voices');
       if (!res.ok) return;
       const data = (await res.json()) as {
-        voices?: Array<{ id: string; name: string; cloningEngine: string }>;
+        voices?: Array<{ id: string; name: string; aliases?: string[]; cloningEngine: string }>;
       };
       if (Array.isArray(data.voices)) {
         setRenderVoices(data.voices.filter((v) => Boolean(v.id)));
@@ -477,6 +480,17 @@ export function CharacterEditorView({
                       <span>
                         {generatingPortrait ? 'Generando...' : 'Generar retrato'}
                       </span>
+                    </button>
+                  )}
+                  {onOpenGallery && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenGallery(character)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border border-slate-600 bg-slate-800/70 text-slate-200 hover:border-violet-400/60 hover:text-violet-200 cursor-pointer"
+                      title="Ver las fotos generadas de este personaje"
+                    >
+                      <Images className="w-3.5 h-3.5" />
+                      <span>Galería</span>
                     </button>
                   )}
                   {character.avatar && (
@@ -885,7 +899,9 @@ export function CharacterEditorView({
                     <optgroup label="Render · Chatterbox / Replicate (Clonadas)">
                       {renderVoices.map((v) => (
                         <option key={v.id} value={v.id}>
-                          {v.name} (Render)
+                          {v.aliases && v.aliases.length > 0
+                            ? `${v.id} — ${v.aliases.join(", ")}`
+                            : v.name}
                         </option>
                       ))}
                     </optgroup>
@@ -903,6 +919,14 @@ export function CharacterEditorView({
                       ))}
                     </optgroup>
                   )}
+                  {character.voiceId &&
+                    !renderVoices.some((v) => v.id === character.voiceId) &&
+                    !elevenVoices.some((v) => v.voice_id === character.voiceId) &&
+                    !PRESET_VOICES.some((v) => v.id === character.voiceId) && (
+                      <option value={character.voiceId}>
+                        {character.voiceId} (actual)
+                      </option>
+                    )}
                   <optgroup label="Voces integradas (Gemini / Render)">
                     {PRESET_VOICES.map((v) => (
                       <option key={v.id} value={v.id}>

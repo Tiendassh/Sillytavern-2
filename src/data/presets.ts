@@ -17,6 +17,9 @@ export const ELEVENLABS_PRESET_VOICES = [
 ];
 
 export const PRESET_VOICES = [
+  { id: 'es_AR-daniela-high', label: 'es_AR-daniela-high — Piper femenina (Argentina)' },
+  { id: 'es_MX-claude-high', label: 'es_MX-claude-high — Piper femenina (México)' },
+  { id: 'es_MX-ald-medium', label: 'es_MX-ald-medium — Piper grave/andrógina (México)' },
   { id: 'camila-ar', label: 'camila-ar — Camila (Argentina)' },
   { id: 'valentina-ar', label: 'valentina-ar — Valentina (Buenos Aires)' },
   { id: 'lucia-ar', label: 'lucia-ar — Lucía (Córdoba)' },

@@ -40,6 +40,7 @@ import { LorebookView } from './components/LorebookView';
 import { SettingsView } from './components/SettingsView';
 import { ConfigMenuModal, type ConfigTabId } from './components/ConfigMenuModal';
 import { FullscreenImageVisor } from './components/FullscreenImageVisor';
+import { PhotoGalleryModal } from './components/PhotoGalleryModal';
 import {
   applyTavernMacros,
   buildUnifiedBundle,
@@ -70,6 +71,7 @@ import {
   migrateUserProfile,
   normalizeChatBaseUrl,
   parseEstadoBlock,
+  parsePhotoRequest,
   serializeChatMessageForModel,
   stripEstadoForDisplay,
 } from './utils/roleplayCore';
@@ -117,6 +119,9 @@ function buildInitialGreeting(
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('chat');
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [galleryOpen, setGalleryOpen] = useState(false);
+  const [galleryCharId, setGalleryCharId] = useState<string | null>(null);
+  const [galleryRefresh, setGalleryRefresh] = useState(0);
   const [charSearch, setCharSearch] = useState('');
   const importCardInputRef = useRef<HTMLInputElement | null>(null);
   const [importStatus, setImportStatus] = useState<
@@ -1137,6 +1142,7 @@ export default function App() {
           chatConfig.photoRandomChance ?? DEFAULT_PHOTO_RANDOM_CHANCE,
       });
 
+      const explicitPhotoRequest = parsePhotoRequest(lastUserMessage).isPhotoRequest;
       const nextScene = advanceSceneStateAfterTurn({
         prevState: currentScene,
         userText: lastUserMessage,
@@ -1181,7 +1187,7 @@ export default function App() {
       ) {
         const mediaTrigger = triggerEval.trigger;
 
-        if (wantsImage) {
+        if (wantsImage && !explicitPhotoRequest) {
           const autoOpenRouter = (effectiveChat.mediaProvider || 'openrouter') !== 'legacy';
           const autoProfile = promptProfiles?.profiles?.find(
             (profile) => profile.id === effectiveChat.promptProfile
@@ -1300,6 +1306,115 @@ export default function App() {
     }
   };
 
+  // Pedido de foto escrito en el chat (ES/EN): encola la generación sin
+  // bloquear la respuesta del personaje y deja un aviso en el hilo.
+  const handlePhotoRequest = useCallback(
+    async (text: string, char: CharacterCard) => {
+      const parsed = parsePhotoRequest(text);
+      if (!parsed.isPhotoRequest) return;
+      const currentScene = sceneStates[char.id]
+        ? migrateSceneState(sceneStates[char.id], char)
+        : createDefaultSceneState(char);
+      const placeholderId = `msg-photo-pending-${Date.now().toString(36)}`;
+      const placeholder: ChatMessage = {
+        id: placeholderId,
+        role: "assistant",
+        type: "text",
+        swipes: ["Generando foto…"],
+        swipeIndex: 0,
+        timestamp: Date.now(),
+        photoPending: true,
+      };
+      updateSessionMessages(char.id, (prev) => [...prev, placeholder]);
+
+      const replacePending = (next: ChatMessage | null) => {
+        updateSessionMessages(char.id, (prev) =>
+          next
+            ? prev.map((m) => (m.id === placeholderId ? next : m))
+            : prev.filter((m) => m.id !== placeholderId)
+        );
+      };
+
+      try {
+        const res = await apiFetch("/api/galeria/generate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            personaje: char,
+            personajeId: char.id,
+            sceneState: currentScene,
+            mensajeUsuario: text,
+            etiqueta: parsed.etiqueta,
+          }),
+        });
+        const start = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          jobId?: string;
+          error?: string;
+        };
+        if (!res.ok || !start.jobId) {
+          throw new Error(start.error || `No se pudo pedir la foto (${res.status}).`);
+        }
+
+        const deadline = Date.now() + 180_000;
+        let item: {
+          id: string;
+          url: string;
+          seed?: number;
+          etiqueta?: string;
+        } | null = null;
+        while (Date.now() < deadline) {
+          await new Promise((r) => window.setTimeout(r, 1500));
+          const jr = await apiFetch(`/api/galeria/job/${encodeURIComponent(start.jobId)}`);
+          const jd = (await jr.json().catch(() => ({}))) as {
+            status?: string;
+            item?: { id: string; url: string; seed?: number; etiqueta?: string } | null;
+            error?: string;
+          };
+          if (jd.status === "done" && jd.item?.url) {
+            item = jd.item;
+            break;
+          }
+          if (jd.status === "error") {
+            throw new Error(jd.error || "El motor de imagen falló.");
+          }
+        }
+        if (!item) throw new Error("La foto tardó demasiado. Probá de nuevo.");
+
+        const caption = "Recién sacada para vos.";
+        replacePending({
+          id: `msg-photo-${Date.now().toString(36)}`,
+          role: "assistant",
+          type: "photo",
+          photo: {
+            media_id: item.id,
+            url: item.url,
+            caption,
+            tags: ["galeria", item.etiqueta || parsed.etiqueta],
+            trigger: "explicit",
+            seed: item.seed,
+            aspectRatio: "3:4",
+          },
+          swipes: [caption],
+          swipeIndex: 0,
+          timestamp: Date.now(),
+        });
+        setGalleryRefresh((n) => n + 1);
+        void handleSaveSceneState({
+          ...currentScene,
+          hasSentPhotoBefore: true,
+          turnsSinceLastPhoto: 0,
+        });
+      } catch (err) {
+        replacePending(null);
+        setChatError(
+          err instanceof Error ? err.message : "No se pudo generar la foto."
+        );
+      }
+    },
+    [sceneStates, updateSessionMessages, handleSaveSceneState]
+  );
+
   const handleGenerateManualPhoto = useCallback(
     async (mode: 'scene' | 'portrait' = 'scene', targetChar?: CharacterCard) => {
       const char = targetChar || activeCharacter;
@@ -1369,6 +1484,7 @@ export default function App() {
           setCharacters((prev) =>
             prev.map((c) => (c.id === char.id ? { ...c, avatar: data.photo!.url } : c))
           );
+          setGalleryRefresh((n) => n + 1);
           return data.photo.url;
         }
 
@@ -1382,6 +1498,7 @@ export default function App() {
           timestamp: Date.now(),
         };
         updateSessionMessages(char.id, (prev) => [...prev, photoMsg]);
+        setGalleryRefresh((n) => n + 1);
         void handleSaveSceneState({
           ...currentScene,
           hasSentPhotoBefore: true,
@@ -1711,6 +1828,11 @@ export default function App() {
 
     const nextHistory = [...cleanExisting, userMsg];
     updateSessionMessages(char.id, () => [...nextHistory, assistantPlaceholder]);
+
+    // Pedido explícito de foto: se encola aparte para no bloquear el chat.
+    if (parsePhotoRequest(text).isPhotoRequest) {
+      void handlePhotoRequest(text, char);
+    }
 
     await runCompletionStream({
       char,
@@ -2303,6 +2425,10 @@ export default function App() {
               mediaAvailable={mediaStatus?.available === true}
               generatingPhoto={generatingPhoto}
               onGeneratePhoto={() => void handleGenerateManualPhoto('scene').catch(() => {})}
+              onOpenGallery={() => {
+                setGalleryCharId(activeCharacter.id);
+                setGalleryOpen(true);
+              }}
               generatingVideo={generatingVideo}
               onGenerateVideo={() => void handleGenerateVideo()}
               generatingAvatarVideo={generatingAvatarVideo}
@@ -2404,6 +2530,10 @@ export default function App() {
               onGeneratePortrait={(char) =>
                 handleGenerateManualPhoto('portrait', char)
               }
+              onOpenGallery={(char) => {
+                setGalleryCharId(char.id);
+                setGalleryOpen(true);
+              }}
             />
           )}
 
@@ -2464,6 +2594,18 @@ export default function App() {
           )}
         </main>
       </div>
+
+      {galleryOpen && galleryCharId && (
+        <PhotoGalleryModal
+          open={galleryOpen}
+          onClose={() => setGalleryOpen(false)}
+          personajeId={galleryCharId}
+          personajeNombre={
+            characters.find((c) => c.id === galleryCharId)?.name || "Personaje"
+          }
+          refreshKey={galleryRefresh}
+        />
+      )}
 
       <ConfigMenuModal
         isOpen={configMenuOpen}

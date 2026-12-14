@@ -3,6 +3,7 @@ import {
   Check,
   Edit3,
   Globe,
+  Images,
   Loader2,
   Maximize2,
   Menu,
@@ -12,6 +13,7 @@ import {
   Play,
   Plus,
   RotateCcw,
+  RefreshCw,
   Send,
   Settings,
   Sliders,
@@ -43,6 +45,7 @@ import {
   type TtsSynthesisResult,
 } from '../utils/tavernHelpers';
 import { stripEstadoForDisplay } from '../utils/roleplayCore';
+import { apiFetch } from '../utils/telegram';
 
 interface BrowserSpeechRecognition {
   lang: string;
@@ -68,6 +71,7 @@ interface ChatViewProps {
   mediaAvailable?: boolean;
   generatingPhoto?: boolean;
   onGeneratePhoto?: () => void;
+  onOpenGallery?: () => void;
   generatingVideo?: boolean;
   onGenerateVideo?: () => void;
   generatingAvatarVideo?: boolean;
@@ -139,6 +143,7 @@ export function ChatView({
   mediaAvailable = false,
   generatingPhoto = false,
   onGeneratePhoto,
+  onOpenGallery,
   generatingVideo = false,
   onGenerateVideo,
   generatingAvatarVideo = false,
@@ -184,6 +189,15 @@ export function ChatView({
   const [editingLast, setEditingLast] = useState(false);
   const [editDraft, setEditDraft] = useState('');
   const [internalPortraitVisorOpen, setInternalPortraitVisorOpen] = useState(false);
+  const [suggestions, setSuggestions] = useState<
+    Array<{ id: string; text: string; kind: "text" | "photo" }>
+  >([]);
+  const [suggestLoading, setSuggestLoading] = useState(false);
+  const suggestionsCacheRef = useRef<
+    Map<string, Array<{ id: string; text: string; kind: "text" | "photo" }>>
+  >(new Map());
+  const suggestAbortRef = useRef<AbortController | null>(null);
+  const suggestDebounceRef = useRef<number | null>(null);
 
   // Mobile keyboard handling via visualViewport
   const [mobileViewport, setMobileViewport] = useState<{
@@ -456,6 +470,16 @@ export function ChatView({
   const subtitleEntries = useMemo(() => {
     return messages
       .map((msg) => {
+        if (msg.photoPending) {
+          const label = stripEstadoForDisplay(msg.swipes[msg.swipeIndex] ?? "").trim();
+          return {
+            id: msg.id,
+            role: msg.role,
+            text: label || "Generando foto…",
+            isEmptyPending: false,
+            isPhotoPending: true,
+          };
+        }
         if (msg.type === 'photo' && msg.photo) {
           const cap = stripEstadoForDisplay(
             applyTavernMacros(msg.photo.caption || '', character.name, userPersona.name)
@@ -465,6 +489,7 @@ export function ChatView({
             role: msg.role,
             text: cap || '[Nueva foto enviada]',
             isEmptyPending: false,
+            isPhotoPending: false,
           };
         }
         if (msg.type === 'video' && msg.video) {
@@ -476,6 +501,7 @@ export function ChatView({
             role: msg.role,
             text: cap || '[Nuevo video enviado]',
             isEmptyPending: false,
+            isPhotoPending: false,
           };
         }
         const raw = msg.swipes[msg.swipeIndex] ?? '';
@@ -487,6 +513,7 @@ export function ChatView({
           role: msg.role,
           text: clean,
           isEmptyPending: msg.role === 'assistant' && !clean,
+          isPhotoPending: false,
         };
       })
       .filter((item) => item.text.length > 0 || item.isEmptyPending);
@@ -520,6 +547,100 @@ export function ChatView({
         )
       ).trim()
     : '';
+
+  const suggestCacheKey = lastAssistantMsg
+    ? `${character.id}:${lastAssistantMsg.id}:${lastAssistantMsg.swipeIndex}`
+    : "";
+
+  const requestSuggestions = useCallback(
+    async (opts?: { force?: boolean }) => {
+      if (!lastAssistantMsg || !lastAssistantCleanText.trim()) {
+        setSuggestions([]);
+        return;
+      }
+      const key = `${character.id}:${lastAssistantMsg.id}:${lastAssistantMsg.swipeIndex}`;
+      if (!opts?.force) {
+        const cacheHit = suggestionsCacheRef.current.get(key);
+        if (cacheHit) {
+          setSuggestions(cacheHit);
+          return;
+        }
+      }
+      suggestAbortRef.current?.abort();
+      const controller = new AbortController();
+      suggestAbortRef.current = controller;
+      setSuggestLoading(true);
+      try {
+        const recent = messages.slice(-4).map((m) => ({
+          role: m.role,
+          content:
+            m.type === "photo" || m.type === "video"
+              ? ""
+              : (m.swipes[m.swipeIndex] ?? "").replace(/<estado>[\s\S]*?<\/estado>/gi, "").slice(-600),
+        }));
+        const res = await apiFetch("/api/suggest", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
+          body: JSON.stringify({
+            personajeId: character.id,
+            chatId: character.id,
+            personajeNombre: character.name,
+            userName: userPersona.name,
+            ultimosMensajes: recent,
+            count: 3,
+          }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          sugerencias?: string[];
+          suggestions?: Array<{ id?: string; text?: string; kind?: string }>;
+        };
+        const rawItems = Array.isArray(data.suggestions) && data.suggestions.length > 0
+          ? data.suggestions.map((it, idx) => ({
+              id: it.id || `s${idx + 1}`,
+              text: String(it.text || "").trim(),
+              kind: it.kind === "photo" ? ("photo" as const) : ("text" as const),
+            }))
+          : (Array.isArray(data.sugerencias) ? data.sugerencias : []).map((text, idx) => ({
+              id: `s${idx + 1}`,
+              text: String(text || "").trim(),
+              kind: "text" as const,
+            }));
+        const clean = rawItems.filter((it) => it.text.length > 0).slice(0, 3);
+        if (clean.length > 0) {
+          suggestionsCacheRef.current.set(key, clean);
+          setSuggestions(clean);
+        }
+      } catch {
+        // Fallback silencioso: sin chips si la red o Ollama fallan.
+      } finally {
+        if (suggestAbortRef.current === controller) {
+          setSuggestLoading(false);
+        }
+      }
+    },
+    [character.id, character.name, lastAssistantCleanText, lastAssistantMsg, messages, userPersona.name]
+  );
+
+  // Limpia los chips al cambiar de mensaje del personaje.
+  useEffect(() => {
+    setSuggestions(suggestCacheKey ? suggestionsCacheRef.current.get(suggestCacheKey) || [] : []);
+  }, [suggestCacheKey]);
+
+  const scheduleSuggestions = useCallback(() => {
+    if (suggestDebounceRef.current) window.clearTimeout(suggestDebounceRef.current);
+    suggestDebounceRef.current = window.setTimeout(() => {
+      void requestSuggestions();
+    }, 550);
+  }, [requestSuggestions]);
+
+  useEffect(() => {
+    return () => {
+      if (suggestDebounceRef.current) window.clearTimeout(suggestDebounceRef.current);
+      suggestAbortRef.current?.abort();
+    };
+  }, []);
 
   const statusDotClass = chatError || audioState.error
     ? 'bg-red-400'
@@ -664,6 +785,17 @@ export function ChatView({
             </div>
 
             <div className="flex items-center gap-1 shrink-0">
+              {onOpenGallery && (
+                <button
+                  type="button"
+                  onClick={onOpenGallery}
+                  className="w-9 h-9 flex items-center justify-center rounded-lg text-[#f2f2f2] hover:text-violet-300 hover:bg-white/10 transition-colors cursor-pointer shrink-0"
+                  aria-label="Abrir galería de fotos"
+                  title="Galería de fotos"
+                >
+                  <Images className="w-4 h-4" />
+                </button>
+              )}
               {mediaAvailable && onGeneratePhoto && (
                 <button
                   type="button"
@@ -810,6 +942,16 @@ export function ChatView({
                 subtitleEntries.map((entry) => {
                   if (entry.isEmptyPending) return null;
                   return (
+                    entry.isPhotoPending ? (
+                      <p
+                        key={entry.id}
+                        className="flex items-center gap-2 text-violet-200 text-[15px] leading-[1.4]"
+                        style={{ textShadow: '0 1px 4px rgba(0, 0, 0, 0.8)' }}
+                      >
+                        <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                        <span>{entry.text} (puede tardar ~30 s)</span>
+                      </p>
+                    ) : (
                     <p
                       key={entry.id}
                       className="text-white text-[15px] leading-[1.4] whitespace-pre-wrap break-words"
@@ -826,6 +968,7 @@ export function ChatView({
                         return <span key={segIdx}>{seg.text}</span>;
                       })}
                     </p>
+                    )
                   );
                 })
               )}
@@ -935,6 +1078,54 @@ export function ChatView({
             </div>
           )}
 
+          {/* Sugerencias rápidas: se piden al enfocar el compositor o al tocar refrescar. */}
+          {(suggestLoading || suggestions.length > 0) && !immersed && (
+            <div className="mb-1.5 flex items-stretch gap-1.5">
+              <div className="flex-1 min-w-0 flex gap-2 overflow-x-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
+                {suggestLoading && suggestions.length === 0 && (
+                  <span className="inline-flex items-center gap-1.5 h-11 px-3 rounded-full bg-[#0a0a0c]/80 border border-white/15 text-[13px] text-[#f2f2f2]/80">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-violet-300" />
+                    Pensando respuestas…
+                  </span>
+                )}
+                {suggestions.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      setInput(item.text);
+                      setSuggestions([]);
+                      window.setTimeout(() => inputRef.current?.focus(), 0);
+                    }}
+                    className={`inline-flex items-center gap-1.5 h-11 shrink-0 max-w-[85%] px-3.5 rounded-full border text-[13px] leading-tight cursor-pointer ${
+                      item.kind === "photo"
+                        ? "border-violet-400/60 bg-violet-400/15 text-violet-100 hover:bg-violet-400/25"
+                        : "border-white/20 bg-[#0a0a0c]/80 text-[#f2f2f2] hover:border-violet-300/70 hover:text-violet-100"
+                    }`}
+                    title="Tocar para completar el mensaje"
+                  >
+                    {item.kind === "photo" && <Images className="w-3.5 h-3.5 shrink-0" />}
+                    <span className="truncate">{item.text}</span>
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => void requestSuggestions({ force: true })}
+                disabled={suggestLoading || !lastAssistantMsg}
+                className="h-11 w-11 shrink-0 flex items-center justify-center rounded-full bg-[#0a0a0c]/80 border border-white/15 text-[#f2f2f2] hover:border-violet-300/70 hover:text-violet-200 disabled:opacity-40 cursor-pointer"
+                aria-label="Sugerir otras respuestas"
+                title="Sugerir otras respuestas"
+              >
+                {suggestLoading ? (
+                  <Loader2 className="w-4 h-4 animate-spin text-violet-300" />
+                ) : (
+                  <RefreshCw className="w-4 h-4" />
+                )}
+              </button>
+            </div>
+          )}
+
           {/* CAPA 4: 44 px input row, secondary send button, primary microphone button on right */}
           <div className="relative z-40 h-[44px] flex items-center gap-2">
             <input
@@ -942,6 +1133,12 @@ export function ChatView({
               type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
+              onFocus={() => {
+                scheduleSuggestions();
+                window.setTimeout(() => {
+                  inputRef.current?.scrollIntoView({ block: "nearest" });
+                }, 250);
+              }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
                   e.preventDefault();

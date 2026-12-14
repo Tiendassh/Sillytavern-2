@@ -31,9 +31,11 @@ import {
   migrateSceneState,
   migrateUserProfile,
   NON_AGGRESSIVE_ROLEPLAY_RULES,
+  isOpenRouterEndpoint,
   normalizeChatBaseUrl,
   OPENROUTER_API_BASE_URL,
   parseOpenRouterModelInput,
+  parsePhotoRequest,
   PHOTO_COOLDOWN_TURNS,
   stripEstadoForDisplay,
 } from './src/utils/roleplayCore.ts';
@@ -56,6 +58,8 @@ const VIDEOS_DIR = path.resolve(DATA_DIR, 'videos');
 const LOCAL_MEDIA_BASE = (process.env.LOCAL_MEDIA_URL || 'http://127.0.0.1:8022').replace(/\/+$/, '');
 const LOCAL_MEDIA_TIMEOUT_MS = 600_000;
 const TELEGRAM_DATA_DIR = path.resolve(DATA_DIR, 'telegram');
+const MEDIA_DIR = path.resolve(DATA_DIR, 'media');
+const GALERIA_FILE = path.resolve(DATA_DIR, 'galeria.json');
 const WORKSPACE_FILE = path.resolve(DATA_DIR, 'workspace.json');
 const SETTINGS_FILE = path.resolve(DATA_DIR, 'settings.json');
 const OLLAMA_CONFIG_FILE = path.resolve(DATA_DIR, 'ollama-config.json');
@@ -69,6 +73,444 @@ function ensureDataDirs(): void {
   fs.mkdirSync(PHOTOS_DIR, { recursive: true });
   fs.mkdirSync(VIDEOS_DIR, { recursive: true });
   fs.mkdirSync(TELEGRAM_DATA_DIR, { recursive: true });
+  fs.mkdirSync(MEDIA_DIR, { recursive: true });
+}
+
+/* ---------------------------------------------------------------------------
+   Galería de fotos por personaje (data/galeria.json + data/media/<id>/)
+--------------------------------------------------------------------------- */
+
+export interface GaleriaItem {
+  id: string;
+  personajeId: string;
+  mensajeId?: string;
+  prompt: string;
+  promptBase?: string;
+  negativePrompt?: string;
+  archivo: string;
+  url: string;
+  width?: number;
+  height?: number;
+  seed?: number;
+  modelo?: string;
+  trigger?: string;
+  etiqueta?: string;
+  createdAt: string;
+}
+
+interface GaleriaStore {
+  version: number;
+  seeds: Record<string, number>;
+  items: GaleriaItem[];
+}
+
+function emptyGaleriaStore(): GaleriaStore {
+  return { version: 1, seeds: {}, items: [] };
+}
+
+function readGaleriaStore(): GaleriaStore {
+  try {
+    if (!fs.existsSync(GALERIA_FILE)) return emptyGaleriaStore();
+    const parsed = JSON.parse(fs.readFileSync(GALERIA_FILE, 'utf-8')) as Partial<GaleriaStore>;
+    return {
+      version: 1,
+      seeds: parsed && typeof parsed.seeds === 'object' && parsed.seeds ? parsed.seeds : {},
+      items: Array.isArray(parsed?.items) ? (parsed!.items as GaleriaItem[]) : [],
+    };
+  } catch {
+    return emptyGaleriaStore();
+  }
+}
+
+function writeGaleriaStore(store: GaleriaStore): void {
+  ensureDataDirs();
+  const tmp = `${GALERIA_FILE}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(store, null, 2), 'utf-8');
+  fs.renameSync(tmp, GALERIA_FILE);
+}
+
+function stableSeedFromKey(key: string): number {
+  let hash = 2166136261;
+  for (let i = 0; i < key.length; i += 1) {
+    hash ^= key.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return Math.abs(hash % 2147483000) + 1;
+}
+
+function gallerySeedFor(personajeId: string): number {
+  const store = readGaleriaStore();
+  const existing = store.seeds?.[personajeId];
+  if (typeof existing === 'number' && existing > 0) return existing;
+  const seed = stableSeedFromKey(`galeria:${personajeId}`);
+  store.seeds = { ...(store.seeds || {}), [personajeId]: seed };
+  writeGaleriaStore(store);
+  return seed;
+}
+
+function registerGaleriaItem(item: GaleriaItem): GaleriaItem {
+  const store = readGaleriaStore();
+  if (!store.items.some((it) => it.id === item.id)) {
+    store.items.push(item);
+    writeGaleriaStore(store);
+  }
+  return item;
+}
+
+function mediaPathFor(personajeId: string, filename: string): string {
+  return path.resolve(MEDIA_DIR, personajeId, filename);
+}
+
+function safePersonajeSlug(personajeId: string): string {
+  return (personajeId || 'sin-personaje').replace(/[^a-zA-Z0-9_-]+/g, '-');
+}
+
+function migrateLegacyPhotos(): void {
+  try {
+    if (!fs.existsSync(WORKSPACE_FILE)) return;
+    const ws = JSON.parse(fs.readFileSync(WORKSPACE_FILE, "utf-8")) as {
+      chats?: Record<string, { messages?: Array<any> }>;
+    };
+    const store = readGaleriaStore();
+    let added = 0;
+    for (const [charId, chat] of Object.entries(ws.chats || {})) {
+      const slug = safePersonajeSlug(charId);
+      for (const msg of chat?.messages || []) {
+        if (msg?.type !== "photo" || !msg?.photo?.url) continue;
+        const url = String(msg.photo.url);
+        const m = url.match(/\/api\/photos\/file\/([^/?#]+)/);
+        if (!m) continue;
+        const filename = path.basename(decodeURIComponent(m[1]));
+        const src = path.resolve(PHOTOS_DIR, filename);
+        if (!src.startsWith(PHOTOS_DIR + path.sep) || !fs.existsSync(src)) continue;
+        const id = `img_${slug}_${filename.replace(/\.[a-z0-9]+$/i, "")}`;
+        if (store.items.some((it) => it.id === id)) continue;
+        const dir = path.resolve(MEDIA_DIR, slug);
+        fs.mkdirSync(dir, { recursive: true });
+        const target = path.resolve(dir, filename);
+        if (!fs.existsSync(target)) fs.copyFileSync(src, target);
+        store.items.push({
+          id,
+          personajeId: charId,
+          mensajeId: msg.id,
+          prompt: "",
+          promptBase: "Foto previa importada desde data/photos",
+          archivo: path.relative(DATA_DIR, target),
+          url: `/api/galeria/file/${encodeURIComponent(slug)}/${encodeURIComponent(filename)}`,
+          modelo: "sd-turbo",
+          trigger: msg.photo.trigger || "legacy",
+          etiqueta: "historial",
+          createdAt: new Date(Number(msg.timestamp) || Date.now()).toISOString(),
+        });
+        added += 1;
+      }
+    }
+    if (added > 0) {
+      writeGaleriaStore(store);
+      console.log(`[galeria] migradas ${added} fotos previas`);
+    }
+  } catch (err) {
+    console.warn(
+      "[galeria] no se pudieron migrar fotos previas:",
+      err instanceof Error ? err.message : String(err)
+    );
+  }
+}
+
+function buildGalleryPrompt(params: {
+  character: CharacterCard;
+  scene: SceneState;
+  request: ReturnType<typeof parsePhotoRequest>;
+}): {
+  prompt: string;
+  promptBase: string;
+  negativePrompt: string;
+  etiqueta: string;
+} {
+  const { character, scene, request } = params;
+  const name = (character.name || 'Personaje').trim() || 'Personaje';
+  const desc =
+    (typeof character.description === 'string' ? character.description : '')
+      .replace(/\{\{char\}\}/gi, name)
+      .replace(/\{\{user\}\}/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/[.;]+$/, '')
+      .slice(0, 300) || `${name}, persona adulta de apariencia natural`;
+  const lugar = request.lugar || scene.lugarActual || 'interior cotidiano';
+  const ropa = request.ropa || scene.ropaActual || 'ropa casual';
+  const luz =
+    scene.iluminacion ||
+    (/noche|velador|cama/i.test(lugar) ? 'luz cálida suave de lámpara' : 'luz natural suave');
+
+  // promptBase queda fijo por personaje para conservar cara/cuerpo entre fotos.
+  const promptBase = `Fotografía vertical realista a color de ${name}. Apariencia estable: ${desc}. La misma persona en todas las fotos, rostro y rasgos consistentes, tonos de piel naturales.`;
+  const prompt = [
+    promptBase,
+    `Encuadre: ${request.shot}.`,
+    `Lugar: ${lugar}.`,
+    `Vestimenta: ${ropa}.`,
+    `Iluminación: ${luz}.`,
+    `Estilo: foto de celular, cámara frontal, grano natural, textura de piel real, sin pose de estudio.`,
+    `Restricción estricta: sin texto, sin letras, sin marcas de agua, sin interfaz, sin manos deformes.`,
+  ].join(' ');
+
+  return {
+    prompt,
+    promptBase,
+    negativePrompt:
+      'texto, letras, marca de agua, interfaz, manos deformes, dedos extra, cartoon, 3d render, piel plástica, borroso',
+    etiqueta: request.etiqueta || 'selfie',
+  };
+}
+
+interface GalleryJob {
+  id: string;
+  status: 'queued' | 'generating' | 'done' | 'error';
+  personajeId: string;
+  personajeNombre: string;
+  mensajeId?: string;
+  createdAt: number;
+  startedAt?: number;
+  finishedAt?: number;
+  error?: string;
+  item?: GaleriaItem;
+  character: CharacterCard;
+  scene: SceneState;
+  request: ReturnType<typeof parsePhotoRequest>;
+}
+
+const galleryJobs = new Map<string, GalleryJob>();
+const galleryQueue: string[] = [];
+let galleryWorkerRunning = false;
+
+async function runGalleryJob(job: GalleryJob): Promise<GaleriaItem> {
+  const promptParts = buildGalleryPrompt({
+    character: job.character,
+    scene: job.scene,
+    request: job.request,
+  });
+  const seed = gallerySeedFor(job.personajeId);
+  const startedAt = Date.now();
+  const localRes = await fetch(`${LOCAL_MEDIA_BASE}/api/image/generate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      prompt: promptParts.prompt,
+      negative_prompt: promptParts.negativePrompt,
+      width: 512,
+      height: 640,
+      steps: 4,
+      seed,
+    }),
+    signal: AbortSignal.timeout(LOCAL_MEDIA_TIMEOUT_MS),
+  });
+  const localJson: any = await localRes.json().catch(() => null);
+  if (!localRes.ok || !localJson?.ok || !localJson?.url) {
+    throw new Error(
+      (localJson && (localJson.error || localJson.detail)) ||
+        `El motor local de imagen falló (HTTP ${localRes.status}).`
+    );
+  }
+  const sourceFilename = String(localJson.filename || path.basename(String(localJson.url)));
+  const sourcePath = path.resolve(PHOTOS_DIR, path.basename(sourceFilename));
+  if (!sourcePath.startsWith(PHOTOS_DIR + path.sep) || !fs.existsSync(sourcePath)) {
+    throw new Error('La imagen generada no se encontró en disco.');
+  }
+
+  const slug = safePersonajeSlug(job.personajeId);
+  const dir = path.resolve(MEDIA_DIR, slug);
+  fs.mkdirSync(dir, { recursive: true });
+  const id = `img_${slug}_${Date.now().toString(36)}`;
+  const filename = `${id}.png`;
+  const target = path.resolve(dir, filename);
+  fs.copyFileSync(sourcePath, target);
+
+  const item: GaleriaItem = {
+    id,
+    personajeId: job.personajeId,
+    mensajeId: job.mensajeId,
+    prompt: promptParts.prompt,
+    promptBase: promptParts.promptBase,
+    negativePrompt: promptParts.negativePrompt,
+    archivo: path.relative(DATA_DIR, target),
+    url: `/api/galeria/file/${encodeURIComponent(slug)}/${encodeURIComponent(filename)}`,
+    width: Number(localJson.width) || 512,
+    height: Number(localJson.height) || 640,
+    seed,
+    modelo: 'sd-turbo',
+    trigger: 'explicit',
+    etiqueta: promptParts.etiqueta,
+    createdAt: new Date().toISOString(),
+  };
+  registerGaleriaItem(item);
+  console.log(
+    `[galeria] ${job.personajeId} -> ${filename} (${Date.now() - startedAt}ms, seed ${seed})`
+  );
+  return item;
+}
+
+async function pumpGalleryQueue(): Promise<void> {
+  if (galleryWorkerRunning) return;
+  galleryWorkerRunning = true;
+  try {
+    while (galleryQueue.length > 0) {
+      const id = galleryQueue.shift()!;
+      const job = galleryJobs.get(id);
+      if (!job || job.status !== 'queued') continue;
+      job.status = 'generating';
+      job.startedAt = Date.now();
+      try {
+        job.item = await runGalleryJob(job);
+        job.status = 'done';
+      } catch (err) {
+        job.status = 'error';
+        job.error = err instanceof Error ? err.message : String(err);
+        console.error('[galeria] job failed:', job.error);
+      } finally {
+        job.finishedAt = Date.now();
+        // Libera memoria: los jobs terminados se consultan por id pero no
+        // necesitan conservar el personaje completo.
+        setTimeout(() => galleryJobs.delete(id), 10 * 60 * 1000);
+      }
+    }
+  } finally {
+    galleryWorkerRunning = false;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+   Sugerencias rápidas (POST /api/suggest) — fallback estático por escena
+--------------------------------------------------------------------------- */
+
+const SUGGEST_FALLBACKS: Array<{
+  id: string;
+  test: RegExp;
+  items: Array<{ text: string; kind: 'text' | 'photo' }>;
+}> = [
+  {
+    id: 'tension',
+    test: /enojad|celos|no me hables|dejame|furios|pelea|bronca|mala onda/i,
+    items: [
+      { text: 'No me hables así, por favor.', kind: 'text' },
+      { text: '¿Qué te pasa conmigo ahora?', kind: 'text' },
+      { text: 'Mandame una foto y te lo digo.', kind: 'photo' },
+    ],
+  },
+  {
+    id: 'romantica',
+    test: /te quiero|beso|cama|cerca|abraz|desnud|intim|excitad|caliente/i,
+    items: [
+      { text: 'Ven acá, no te alejes.', kind: 'text' },
+      { text: 'Me estás calentando.', kind: 'text' },
+      { text: 'Mandame una foto tuya.', kind: 'photo' },
+    ],
+  },
+  {
+    id: 'juguetona',
+    test: /broma|risa|provoc|eso es todo|juguet|picar|sonris|burla/i,
+    items: [
+      { text: '¿Eso es todo lo que tenés?', kind: 'text' },
+      { text: 'Te estás poniendo colorado.', kind: 'text' },
+      { text: 'Mostrame qué tenés puesto.', kind: 'photo' },
+    ],
+  },
+  {
+    id: 'triste',
+    test: /lloro|miedo|sola|cansad|triste|mal dia|angust|preocup/i,
+    items: [
+      { text: 'Quedate conmigo un rato.', kind: 'text' },
+      { text: 'Contame qué te pasa.', kind: 'text' },
+      { text: 'Mandame una foto para saber que estás bien.', kind: 'photo' },
+    ],
+  },
+  {
+    id: 'cotidiana',
+    test: /.*/i,
+    items: [
+      { text: '¿Qué hacés ahora?', kind: 'text' },
+      { text: '¿Comiste algo hoy?', kind: 'text' },
+      { text: 'Mandame una foto de dónde estás.', kind: 'photo' },
+    ],
+  },
+];
+
+function normalizeSuggestionText(raw: string): string {
+  return raw
+    .replace(/^\s*(?:\d+[\.\)\-:]\s*)/, '')
+    .replace(/^[-*•]\s*/, '')
+    .replace(/^["“”'«»]+|["“”'«»]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function buildFallbackSuggestions(lastMessage: string): Array<{
+  text: string;
+  kind: 'text' | 'photo';
+}> {
+  const found = SUGGEST_FALLBACKS.find((f) => f.test.test(lastMessage || ''));
+  return (found || SUGGEST_FALLBACKS[SUGGEST_FALLBACKS.length - 1]).items.slice(0, 3);
+}
+
+function pickPhotoSuggestion(lastMessage: string): string {
+  const norm = (lastMessage || "")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+  if (/cama|ducha|bano|habitacion|hotel/.test(norm)) return "Mandame una foto desde ahí.";
+  if (/bar|calle|afuera|noche/.test(norm)) return "Mandame una foto de dónde estás.";
+  const options = [
+    "Mandame una foto, quiero verte.",
+    "Mandame una selfie ahora.",
+    "Quiero ver una foto tuya.",
+    "Mostrame cómo estás vestida.",
+  ];
+  let hash = 0;
+  for (let i = 0; i < norm.length; i += 1) hash = (hash + norm.charCodeAt(i)) % options.length;
+  return options[hash];
+}
+
+function finalizeSuggestions(
+  candidates: string[],
+  count: number,
+  lastMessage = ""
+): Array<{ text: string; kind: 'text' | 'photo' }> {
+  const clean: string[] = [];
+  const seen = new Set<string>();
+  for (const candidate of candidates) {
+    const text = normalizeSuggestionText(candidate);
+    if (!text) continue;
+    if (text.split(/\s+/).length < 2) continue;
+    const key = text.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    clean.push(text.slice(0, 90));
+    if (clean.length >= count) break;
+  }
+  const fallback = buildFallbackSuggestions('');
+  const refill = [
+    ...fallback.map((it) => it.text),
+    'Contame algo más de vos.',
+    '¿Querés que te cuente algo?',
+    'Mandame una foto ahora.',
+  ];
+  for (const candidate of refill) {
+    if (clean.length >= count) break;
+    if (seen.has(candidate.toLowerCase())) continue;
+    seen.add(candidate.toLowerCase());
+    clean.push(candidate);
+  }
+
+  const textItems = clean
+    .filter((text) => !parsePhotoRequest(text).isPhotoRequest)
+    .slice(0, Math.max(1, count - 1))
+    .map((text) => ({ text, kind: 'text' as const }));
+  const photoItem = {
+    text: pickPhotoSuggestion(lastMessage),
+    kind: 'photo' as const,
+  };
+  const items = [...textItems, photoItem].slice(0, Math.max(2, count));
+  return items.slice(0, count);
 }
 
 
@@ -989,11 +1431,40 @@ async function synthesizeChatterboxSpeech(params: {
               filename?: string;
             }>)
           : [];
+
+        // Piper/adaptadores exponen alias de personaje (p.ej. "karo-ar") en
+        // /api/voices. Los resolvemos al id fisico antes de matchear, si no
+        // cualquier alias cae en la primera voz (daniela) en silencio.
+        let effectiveVoice = params.voice;
+        try {
+          const aliasRes = await fetch(`${serverRoot}/api/voices`, {
+            headers: authHeaders,
+            signal: AbortSignal.timeout(4000),
+          }).catch(() => null);
+          if (aliasRes?.ok) {
+            const aliasData = (await aliasRes.json().catch(() => null)) as {
+              voices?: Array<{ id?: string; name?: string; aliases?: string[] }>;
+            } | null;
+            const target = params.voice.toLowerCase();
+            const hit = aliasData?.voices?.find(
+              (v) =>
+                v.id?.toLowerCase() === target ||
+                v.name?.toLowerCase() === target ||
+                (Array.isArray(v.aliases) &&
+                  v.aliases.some((a) => a.toLowerCase() === target))
+            );
+            if (hit?.id) effectiveVoice = hit.id;
+          }
+        } catch {
+          // Si /api/voices no existe (backend Chatterbox puro), seguimos igual.
+        }
+        const effectiveLower = effectiveVoice.toLowerCase();
+
         const predMatch =
           predList.find(
             (v) =>
-              v.filename?.toLowerCase() === params.voice.toLowerCase() ||
-              v.display_name?.toLowerCase() === params.voice.toLowerCase()
+              v.filename?.toLowerCase() === effectiveLower ||
+              v.display_name?.toLowerCase() === effectiveLower
           ) ||
           predList.find((v) =>
             /elena|olivia|abigail|gianna/i.test(v.filename || '')
@@ -2611,6 +3082,7 @@ async function handleCustomChat(
 
 async function startServer(): Promise<void> {
   ensureDataDirs();
+  migrateLegacyPhotos();
   const app = express();
   app.set('trust proxy', 1);
     // La configuracion ya se normaliza y deduplica; 2 MB alcanza de sobra para
@@ -3227,6 +3699,394 @@ async function startServer(): Promise<void> {
         : 'image/png';
     res.setHeader('Content-Type', mime);
     res.sendFile(fullPath);
+  });
+
+  /* ----------------------------- Galería ----------------------------- */
+
+  app.get('/api/galeria', (req: Request, res: Response) => {
+    try {
+      const personajeId =
+        typeof req.query.personajeId === 'string' ? req.query.personajeId.trim() : '';
+      const store = readGaleriaStore();
+      const items = store.items
+        .filter((it) => (personajeId ? it.personajeId === personajeId : true))
+        .slice()
+        .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
+      res.json({ ok: true, personajeId: personajeId || null, count: items.length, items });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'No se pudo leer la galería.',
+      });
+    }
+  });
+
+  app.get('/api/galeria/file/:personajeId/:filename', (req: Request, res: Response) => {
+    const slug = safePersonajeSlug(String(req.params.personajeId || ''));
+    const filename = path.basename(String(req.params.filename || '').trim());
+    if (!/^[a-zA-Z0-9_-]+\.(png|jpe?g|webp)$/i.test(filename)) {
+      res.status(400).json({ ok: false, error: 'Nombre de archivo inválido.' });
+      return;
+    }
+    const dir = path.resolve(MEDIA_DIR, slug);
+    const fullPath = path.resolve(dir, filename);
+    if (!fullPath.startsWith(dir + path.sep) || !fs.existsSync(fullPath)) {
+      res.status(404).json({ ok: false, error: 'Foto no encontrada.' });
+      return;
+    }
+    const lower = filename.toLowerCase();
+    const mime = lower.endsWith('.jpg') || lower.endsWith('.jpeg')
+      ? 'image/jpeg'
+      : lower.endsWith('.webp')
+        ? 'image/webp'
+        : 'image/png';
+    res.setHeader('Content-Type', mime);
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.sendFile(fullPath);
+  });
+
+  app.delete('/api/galeria/:id', (req: Request, res: Response) => {
+    try {
+      const id = String(req.params.id || '').trim();
+      const store = readGaleriaStore();
+      const item = store.items.find((it) => it.id === id);
+      if (!item) {
+        res.status(404).json({ ok: false, error: 'No existe esa foto en la galería.' });
+        return;
+      }
+      store.items = store.items.filter((it) => it.id !== id);
+      writeGaleriaStore(store);
+      if (req.query.borrarArchivo === '1' && item.archivo) {
+        const full = path.resolve(DATA_DIR, item.archivo);
+        if (full.startsWith(MEDIA_DIR + path.sep) && fs.existsSync(full)) {
+          fs.unlinkSync(full);
+        }
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'No se pudo borrar la foto.',
+      });
+    }
+  });
+
+  // Importa manualmente las fotos planas de data/photos a la galería de un
+  // personaje concreto (las viejas no tienen personajeId asociado).
+  app.post('/api/galeria/import-legacy', (req: Request, res: Response) => {
+    try {
+      const body = (req.body || {}) as { personajeId?: string; etiqueta?: string };
+      const charId = String(body.personajeId || '').trim();
+      if (!charId) {
+        res.status(400).json({ ok: false, error: 'Falta personajeId.' });
+        return;
+      }
+      const etiqueta = String(body.etiqueta || 'historial').trim() || 'historial';
+      const slug = safePersonajeSlug(charId);
+      const dir = path.resolve(MEDIA_DIR, slug);
+      fs.mkdirSync(dir, { recursive: true });
+      const store = readGaleriaStore();
+      const known = new Set(store.items.map((it) => it.archivo));
+      let added = 0;
+      for (const name of fs.readdirSync(PHOTOS_DIR)) {
+        if (!/^[a-z0-9_-]+\.(png|jpe?g|webp)$/i.test(name)) continue;
+        const src = path.resolve(PHOTOS_DIR, name);
+        const target = path.resolve(dir, name);
+        const rel = path.relative(DATA_DIR, target);
+        if (known.has(rel)) continue;
+        fs.copyFileSync(src, target);
+        const id = `img_${slug}_${name.replace(/\.[a-z0-9]+$/i, '')}`;
+        if (store.items.some((it) => it.id === id)) continue;
+        store.items.push({
+          id,
+          personajeId: charId,
+          prompt: '',
+          promptBase: 'Foto previa importada desde data/photos',
+          archivo: rel,
+          url: `/api/galeria/file/${encodeURIComponent(slug)}/${encodeURIComponent(name)}`,
+          modelo: 'sd-turbo',
+          trigger: 'legacy',
+          etiqueta,
+          createdAt: new Date().toISOString(),
+        });
+        known.add(rel);
+        added += 1;
+      }
+      if (added > 0) writeGaleriaStore(store);
+      res.json({ ok: true, importadas: added, personajeId: charId });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'No se pudieron importar las fotos.',
+      });
+    }
+  });
+
+  // Encola una foto pedida desde el chat. Responde al instante con jobId para
+  // que el chat siga usable mientras sd-turbo (CPU) trabaja.
+  app.post('/api/galeria/generate', (req: Request, res: Response) => {
+    try {
+      const body = (req.body || {}) as {
+        personajeId?: string;
+        personaje?: Partial<CharacterCard>;
+        sceneState?: Partial<SceneState>;
+        mensajeUsuario?: string;
+        mensajeId?: string;
+        etiqueta?: string;
+      };
+
+      let character: CharacterCard | null = null;
+      if (body.personaje && body.personaje.id) {
+        character = body.personaje as CharacterCard;
+      } else {
+        const personajeId = String(body.personajeId || '').trim();
+        if (personajeId) {
+          try {
+            const ws = JSON.parse(fs.readFileSync(WORKSPACE_FILE, 'utf-8')) as {
+              personajes?: CharacterCard[];
+            };
+            character =
+              ws.personajes?.find((p) => p.id === personajeId || p.name === personajeId) ||
+              null;
+          } catch {
+            character = null;
+          }
+        }
+      }
+      if (!character?.id) {
+        res.status(400).json({ ok: false, error: 'Falta personajeId válido.' });
+        return;
+      }
+
+      const request = parsePhotoRequest(String(body.mensajeUsuario || ''));
+      const photoRequest = {
+        ...request,
+        isPhotoRequest: true,
+        etiqueta:
+          (typeof body.etiqueta === 'string' && body.etiqueta.trim()) ||
+          request.etiqueta ||
+          'selfie',
+      };
+      const scene = migrateSceneState(
+        (body.sceneState || {}) as SceneState,
+        character
+      );
+      const jobId = `gjob_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+      const job: GalleryJob = {
+        id: jobId,
+        status: 'queued',
+        personajeId: character.id,
+        personajeNombre: character.name || character.id,
+        mensajeId: body.mensajeId,
+        createdAt: Date.now(),
+        character,
+        scene,
+        request: photoRequest,
+      };
+      galleryJobs.set(jobId, job);
+      galleryQueue.push(jobId);
+      void pumpGalleryQueue();
+      res.status(202).json({
+        ok: true,
+        jobId,
+        status: 'queued',
+        personajeId: character.id,
+        detalle: buildGalleryPrompt({ character, scene, request: photoRequest }).prompt,
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'No se pudo encolar la foto.',
+      });
+    }
+  });
+
+  app.get('/api/galeria/job/:jobId', (req: Request, res: Response) => {
+    const job = galleryJobs.get(String(req.params.jobId || ''));
+    if (!job) {
+      res.status(404).json({ ok: false, status: 'not_found', error: 'Job inexistente o expirado.' });
+      return;
+    }
+    res.json({
+      ok: job.status !== 'error',
+      jobId: job.id,
+      status: job.status,
+      personajeId: job.personajeId,
+      item: job.item || null,
+      error: job.error || null,
+      elapsedMs: (job.finishedAt || Date.now()) - (job.startedAt || job.createdAt),
+    });
+  });
+
+  /* --------------------------- Sugerencias --------------------------- */
+
+  const suggestCache = new Map<
+    string,
+    { at: number; items: Array<{ text: string; kind: 'text' | 'photo' }> }
+  >();
+  const SUGGEST_CACHE_TTL_MS = 10 * 60 * 1000;
+
+  app.post('/api/suggest', async (req: Request, res: Response) => {
+    const startedAt = Date.now();
+    try {
+      const body = (req.body || {}) as {
+        personajeId?: string;
+        characterId?: string;
+        chatId?: string;
+        personajeNombre?: string;
+        characterName?: string;
+        userName?: string;
+        ultimosMensajes?: Array<{ role?: string; content?: string }>;
+        recentMessages?: Array<{ role?: string; content?: string }>;
+        lastAssistantMessage?: string;
+        count?: number;
+      };
+      const personajeId = String(body.personajeId || body.characterId || '').trim();
+      const chatId = String(body.chatId || personajeId || '').trim();
+      const count = Math.min(4, Math.max(1, Number(body.count) || 3));
+      const messages = Array.isArray(body.ultimosMensajes)
+        ? body.ultimosMensajes
+        : Array.isArray(body.recentMessages)
+          ? body.recentMessages
+          : [];
+      const normalizedMessages = messages
+        .filter((m) => m && typeof m.content === 'string')
+        .slice(-4)
+        .map((m) => ({
+          role: m.role === 'assistant' ? 'assistant' : 'user',
+          content: String(m.content).slice(0, 600),
+        }));
+      const lastFromBody = String(body.lastAssistantMessage || '').trim();
+      const lastAssistant =
+        lastFromBody ||
+        [...normalizedMessages].reverse().find((m) => m.role === 'assistant')?.content ||
+        '';
+      const lastAny =
+        normalizedMessages[normalizedMessages.length - 1]?.content || lastAssistant;
+
+      const cacheKey = `${chatId}:${crypto
+        .createHash('sha1')
+        .update(lastAny || lastAssistant || 'vacio')
+        .digest('hex')}`;
+      const cached = suggestCache.get(cacheKey);
+      if (cached && Date.now() - cached.at < SUGGEST_CACHE_TTL_MS) {
+        const out = cached.items.slice(0, count);
+        res.json({
+          ok: true,
+          sugerencias: out.map((it) => it.text),
+          suggestions: out.map((it, idx) => ({ id: `s${idx + 1}`, ...it })),
+          cached: true,
+          model: null,
+          latencyMs: Date.now() - startedAt,
+        });
+        return;
+      }
+
+      let chatConfig: any = {};
+      try {
+        const settings = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf-8'));
+        chatConfig = settings?.chatConfig || {};
+      } catch {
+        chatConfig = {};
+      }
+      const baseUrl = normalizeChatBaseUrl(String(chatConfig.customBaseUrl || ''));
+      const model = String(chatConfig.customModel || chatConfig.geminiModel || '').trim();
+      const canUseLlm =
+        baseUrl && model && !isOpenRouterEndpoint(baseUrl) && !/gemini/i.test(baseUrl);
+
+      let items: Array<{ text: string; kind: 'text' | 'photo' }> | null = null;
+      let modelUsed: string | null = null;
+
+      if (canUseLlm) {
+        const characterName = String(
+          body.personajeNombre || body.characterName || 'el personaje'
+        ).trim();
+        const userName = String(body.userName || 'el usuario').trim();
+        const recentText = normalizedMessages
+          .map(
+            (m) => `${m.role === 'assistant' ? characterName : userName}: ${m.content}`
+          )
+          .join('\n');
+        const systemPrompt = `Sos ${userName} en un chat de rol privado con ${characterName}. Escribís lo que ${userName} le contestaría.
+Devolvé SOLO 3 frases separadas por | en una sola línea. Cada frase: 4 a 8 palabras, primera persona, voseo rioplatense, concreta y distinta de las otras. Reaccioná a lo último que dijo ${characterName}. Sin comillas, sin asteriscos, sin numeración.
+Ejemplos:
+${characterName}: El bar ya cierra, ¿te quedás? -> Me quedo hasta que cierres. | ¿Me hacés un café antes? | Quiero verte de cerca.
+${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | Te preparo algo para comer. | Contame qué te tiene así.`;
+        const userPrompt = `${characterName}: ${lastAssistant.slice(0, 400) || "Hola"}`;
+
+        // Por defecto usa el mismo modelo del chat (ya cargado en Ollama): no
+        // fuerza un swap de modelos en una VPS de 16 GB y responde en ~2 s.
+        const suggestModel = String(process.env.SUGGEST_MODEL || model || "").trim();
+
+        try {
+          const upstream = await fetch(`${baseUrl}/api/chat`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              model: suggestModel || model,
+              stream: false,
+              keep_alive: '30m',
+              messages: [
+                { role: 'system', content: systemPrompt },
+                { role: 'user', content: userPrompt },
+              ],
+              options: {
+                temperature: 0.85,
+                top_p: 0.92,
+                num_predict: 48,
+                num_ctx: 8192,
+              },
+            }),
+            signal: AbortSignal.timeout(12000),
+          });
+          if (upstream.ok) {
+            const data: any = await upstream.json().catch(() => null);
+            const content = String(data?.message?.content || data?.response || '').trim();
+            const lines = content
+              .split(/[|\n]+/)
+              .map((line) => line.replace(/^\s*\d+[\.\)\-:]\s*/, "").trim())
+              .filter(Boolean);
+            if (lines.length >= 1) {
+              items = finalizeSuggestions(lines, count, lastAssistant);
+              modelUsed = suggestModel || model;
+            }
+          }
+        } catch (err) {
+          console.warn(
+            '[suggest] LLM no disponible, uso fallback:',
+            err instanceof Error ? err.message : String(err)
+          );
+        }
+      }
+
+      if (!items || items.length === 0) {
+        items = finalizeSuggestions(
+          buildFallbackSuggestions(lastAny)
+            .filter((it) => it.kind !== "photo")
+            .map((it) => it.text),
+          count,
+          lastAny
+        );
+        modelUsed = null;
+      }
+
+      suggestCache.set(cacheKey, { at: Date.now(), items });
+      res.json({
+        ok: true,
+        sugerencias: items.map((it) => it.text),
+        suggestions: items.map((it, idx) => ({ id: `s${idx + 1}`, ...it })),
+        cached: false,
+        model: modelUsed,
+        latencyMs: Date.now() - startedAt,
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        sugerencias: [],
+        suggestions: [],
+        error: err instanceof Error ? err.message : 'No se pudieron generar sugerencias.',
+      });
+    }
   });
 
   app.post('/api/photos/test', async (req: Request, res: Response) => {
@@ -4288,6 +5148,7 @@ async function startServer(): Promise<void> {
       openrouterImageModel?: string;
       promptProfile?: string;
       mediaStyle?: string;
+      gallery?: boolean;
       inputImageBase64?: string;
       referenceImageUrl?: string;
       aspectRatio?: string;
@@ -4364,7 +5225,45 @@ async function startServer(): Promise<void> {
           return;
         }
         const filename = String(localJson.filename || path.basename(String(localJson.url)));
-        const mediaId = filename.replace(/\.[a-z0-9]+$/i, '');
+        const mediaId = filename.replace(/\.[a-z0-9]+$/i, "");
+
+        // Registro en la galería por personaje (data/galeria.json + data/media/<id>/).
+        let galleryItem: GaleriaItem | null = null;
+        if (body.gallery !== false && char?.id) {
+          try {
+            const slug = safePersonajeSlug(char.id);
+            const dir = path.resolve(MEDIA_DIR, slug);
+            fs.mkdirSync(dir, { recursive: true });
+            const gid = `img_${slug}_${Date.now().toString(36)}`;
+            const gfile = `${gid}.png`;
+            const gtarget = path.resolve(dir, gfile);
+            const gsource = path.resolve(PHOTOS_DIR, path.basename(filename));
+            if (gsource.startsWith(PHOTOS_DIR + path.sep) && fs.existsSync(gsource)) {
+              fs.copyFileSync(gsource, gtarget);
+              galleryItem = registerGaleriaItem({
+                id: gid,
+                personajeId: char.id,
+                prompt: finalPrompt,
+                promptBase: subject,
+                negativePrompt: body.imageConfig?.negativePrompt || "",
+                archivo: path.relative(DATA_DIR, gtarget),
+                url: `/api/galeria/file/${encodeURIComponent(slug)}/${encodeURIComponent(gfile)}`,
+                width,
+                height,
+                seed: gallerySeedFor(char.id),
+                modelo: "sd-turbo",
+                trigger: localTrigger,
+                etiqueta: mode === "portrait" ? "retrato" : "escena",
+                createdAt: new Date().toISOString(),
+              });
+            }
+          } catch (galleryErr) {
+            console.warn(
+              "[galeria] no se pudo registrar la foto:",
+              galleryErr instanceof Error ? galleryErr.message : String(galleryErr)
+            );
+          }
+        }
         res.json({
           ok: true,
           engineUsed: 'local',
@@ -4380,6 +5279,7 @@ async function startServer(): Promise<void> {
             aspectRatio: isPortrait ? '1:1' : '4:5',
             model: 'sd-turbo',
           },
+          galleryItem,
         });
       } catch (err) {
         res.status(502).json({
@@ -5698,6 +6598,7 @@ async function startServer(): Promise<void> {
             voices?: Array<{
               id?: string;
               name?: string;
+              aliases?: string[];
               category?: string;
               cloningEngine?: string;
               sampleAudioUrl?: string;
@@ -5712,6 +6613,7 @@ async function startServer(): Promise<void> {
         voices: allVoices.map((v) => ({
           id: v.id || '',
           name: v.name || v.id || '',
+          aliases: Array.isArray(v.aliases) ? v.aliases : [],
           category: v.category || 'base',
           cloningEngine:
             v.cloningEngine ||
