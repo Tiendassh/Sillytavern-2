@@ -963,9 +963,9 @@ export function ConfigMenuModal({
     draft.ram_budget_gb <= 8;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-[#2d1b33]/35 backdrop-blur-sm p-0 sm:p-5">
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-[#f7e9ec]/35 backdrop-blur-sm p-0 sm:p-5">
       <div
-        className="candy-sheet w-full sm:max-w-6xl h-[92dvh] sm:h-[90dvh] rounded-t-[28px] sm:rounded-[28px] flex flex-col overflow-hidden bg-white text-[#2d1b33]"
+        className="candy-sheet w-full sm:max-w-6xl h-[92dvh] sm:h-[90dvh] rounded-t-[28px] sm:rounded-[28px] flex flex-col overflow-hidden bg-white text-[#f7e9ec]"
         role="dialog"
         aria-modal="true"
         aria-label="Menú de configuración"
@@ -1030,7 +1030,7 @@ export function ConfigMenuModal({
       </div>
 
       {/* Main Content */}
-      <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-6 bg-[#fdf8fc]">
+      <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-6 bg-[#120c0f]">
         <div className="max-w-6xl mx-auto space-y-6 pb-20">
           {/* TAB 1: MODELOS */}
           {activeTab === 'models' && (

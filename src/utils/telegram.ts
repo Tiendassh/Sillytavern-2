@@ -49,8 +49,8 @@ export function initTelegramMiniApp(): () => void {
   try {
     tg.ready();
     tg.expand();
-    tg.setHeaderColor?.('#11161f');
-    tg.setBackgroundColor?.('#0d1117');
+    tg.setHeaderColor?.('#130c0f');
+    tg.setBackgroundColor?.('#090607');
   } catch {
     // Ignore unsupported Telegram client methods
   }

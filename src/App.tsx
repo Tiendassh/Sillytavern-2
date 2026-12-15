@@ -2366,7 +2366,7 @@ export default function App() {
   const activeNav = navItems.find((item) => item.id === activeTab) ?? navItems[0];
 
   return (
-    <div className="candy-app h-[var(--tg-viewport-stable-height,100dvh)] flex overflow-hidden candy-shell text-[#2d1b33]">
+    <div className="candy-app h-[var(--tg-viewport-stable-height,100dvh)] flex overflow-hidden candy-shell text-[#f7e9ec]">
       {/* Sidebar: icon rail + character list */}
       <aside
         className={`${
@@ -2392,7 +2392,7 @@ export default function App() {
                 className={`relative w-11 h-11 rounded-2xl flex items-center justify-center transition-all cursor-pointer ${
                   active
                     ? 'candy-gradient text-white shadow-[0_6px_18px_rgba(244,63,142,0.28)]'
-                    : 'text-[#8a7891] hover:text-[#be185d] hover:bg-white/80'
+                    : 'text-[#9d848b] hover:text-[#f43f5e] hover:bg-white/80'
                 }`}
                 aria-label={item.label}
                 title={item.label}
@@ -2423,30 +2423,30 @@ export default function App() {
           <div className="px-4 pt-4 pb-3">
             <div className="flex items-center justify-between gap-2 mb-3">
               <div className="min-w-0">
-                <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#a594ab]">
+                <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#8f7a81]">
                   {activeNav.label}
                 </div>
-                <div className="font-display text-lg font-bold text-[#2d1b33] truncate">
+                <div className="font-display text-lg font-bold text-[#f7e9ec] truncate">
                   {activeTab === 'chat' ? 'Tus personajes' : activeNav.label}
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => setSidebarOpen(false)}
-                className="lg:hidden w-10 h-10 rounded-full flex items-center justify-center text-[#8a7891] hover:bg-white cursor-pointer"
+                className="lg:hidden w-10 h-10 rounded-full flex items-center justify-center text-[#9d848b] hover:bg-white cursor-pointer"
                 aria-label="Cerrar panel"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
             <div className="relative">
-              <Search className="w-4 h-4 text-[#a594ab] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Search className="w-4 h-4 text-[#8f7a81] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={charSearch}
                 onChange={(e) => setCharSearch(e.target.value)}
                 placeholder="Buscar personaje..."
-                className="w-full min-h-[44px] rounded-full bg-white border border-[#f1e3f3] pl-10 pr-4 py-2 text-sm text-[#2d1b33] placeholder:text-[#b7a6bd] focus:outline-none focus:border-pink-300 focus:ring-2 focus:ring-pink-100 shadow-[0_2px_10px_rgba(190,110,180,0.06)]"
+                className="w-full min-h-[44px] rounded-full bg-white border border-[#2e1a21] pl-10 pr-4 py-2 text-sm text-[#f7e9ec] placeholder:text-[#7d6a70] focus:outline-none focus:border-pink-300 focus:ring-2 focus:ring-rose-500/20 shadow-[0_2px_10px_rgba(190,110,180,0.06)]"
               />
             </div>
           </div>
@@ -2462,8 +2462,8 @@ export default function App() {
                   key={char.id}
                   className={`group relative rounded-2xl border transition-all ${
                     isSelected
-                      ? 'bg-[#fdf2fa] border-pink-200 shadow-[0_4px_16px_rgba(244,63,142,0.12)]'
-                      : 'bg-white/70 border-transparent hover:bg-white hover:border-[#f1e3f3]'
+                      ? 'bg-[#1b0d12] border-pink-200 shadow-[0_4px_16px_rgba(244,63,142,0.12)]'
+                      : 'bg-white/70 border-transparent hover:bg-white hover:border-[#2e1a21]'
                   }`}
                 >
                   <button
@@ -2479,10 +2479,10 @@ export default function App() {
                   >
                     <Avatar src={char.avatar} name={char.name} size="md" online />
                     <div className="min-w-0 w-full flex-1">
-                      <div className="text-[13px] lg:text-sm font-semibold text-[#2d1b33] truncate">
+                      <div className="text-[13px] lg:text-sm font-semibold text-[#f7e9ec] truncate">
                         {char.name}
                       </div>
-                      <div className="text-[11px] text-[#8a7891] truncate flex items-center justify-center gap-1 lg:justify-start">
+                      <div className="text-[11px] text-[#9d848b] truncate flex items-center justify-center gap-1 lg:justify-start">
                         <span className="hidden sm:inline lg:hidden">
                           {charWorld ? charWorld.name : 'Sin mundo'}
                         </span>
@@ -2505,7 +2505,7 @@ export default function App() {
                       handleDeleteCharacter(char.id);
                     }}
                     disabled={characters.length <= 1}
-                    className="absolute top-1.5 right-1.5 lg:top-1/2 lg:-translate-y-1/2 lg:right-1.5 h-8 w-8 lg:h-9 lg:w-9 shrink-0 inline-flex items-center justify-center rounded-full bg-white/90 text-[#b7a6bd] hover:text-rose-500 hover:bg-rose-50 disabled:opacity-30 cursor-pointer opacity-0 group-hover:opacity-100 focus:opacity-100 max-lg:opacity-100"
+                    className="absolute top-1.5 right-1.5 lg:top-1/2 lg:-translate-y-1/2 lg:right-1.5 h-8 w-8 lg:h-9 lg:w-9 shrink-0 inline-flex items-center justify-center rounded-full bg-white/90 text-[#7d6a70] hover:text-rose-500 hover:bg-rose-50 disabled:opacity-30 cursor-pointer opacity-0 group-hover:opacity-100 focus:opacity-100 max-lg:opacity-100"
                     aria-label={`Borrar personaje ${char.name}`}
                     title="Borrar personaje"
                   >
@@ -2515,19 +2515,19 @@ export default function App() {
               );
             })}
             {filteredCharacters.length === 0 && (
-              <div className="col-span-2 lg:col-span-1 px-3 py-6 text-center text-xs text-[#8a7891]">
+              <div className="col-span-2 lg:col-span-1 px-3 py-6 text-center text-xs text-[#9d848b]">
                 Sin resultados
               </div>
             )}
           </div>
 
-          <div className="p-3 border-t border-[#f1e3f3] flex items-center gap-3 bg-white/60">
+          <div className="p-3 border-t border-[#2e1a21] flex items-center gap-3 bg-white/60">
             <Avatar src={userPersona.avatar} name={effectiveUiUserName} size="md" />
             <div className="min-w-0 flex-1">
-              <div className="text-xs font-semibold text-[#2d1b33] truncate">
+              <div className="text-xs font-semibold text-[#f7e9ec] truncate">
                 {effectiveUiUserName}
               </div>
-              <div className="text-[11px] text-[#8a7891] truncate">
+              <div className="text-[11px] text-[#9d848b] truncate">
                 Tu perfil
               </div>
             </div>
@@ -2538,7 +2538,7 @@ export default function App() {
                 setConfigMenuOpen(true);
                 setSidebarOpen(false);
               }}
-              className="text-[11px] font-semibold text-[#f43f8e] hover:text-[#be185d] whitespace-nowrap shrink-0 cursor-pointer px-2.5 py-1.5 rounded-full bg-pink-50"
+              className="text-[11px] font-semibold text-[#e11d48] hover:text-[#f43f5e] whitespace-nowrap shrink-0 cursor-pointer px-2.5 py-1.5 rounded-full bg-pink-50"
             >
               Editar
             </button>
@@ -2549,7 +2549,7 @@ export default function App() {
       {/* Mobile sidebar backdrop */}
       {sidebarOpen && (
         <div
-          className="fixed inset-0 bg-[#2d1b33]/35 backdrop-blur-[2px] z-30 lg:hidden"
+          className="fixed inset-0 bg-[#f7e9ec]/35 backdrop-blur-[2px] z-30 lg:hidden"
           onClick={() => setSidebarOpen(false)}
         />
       )}
@@ -2557,17 +2557,17 @@ export default function App() {
       <div className="flex-1 min-w-0 flex flex-col min-h-0">
         {/* Top bar for non-chat views */}
         {activeTab !== 'chat' && (
-          <header className="shrink-0 min-h-14 flex items-center justify-between gap-2 px-3 sm:px-5 py-2 border-b border-[#f1e3f3] bg-white/80 backdrop-blur-xl">
+          <header className="shrink-0 min-h-14 flex items-center justify-between gap-2 px-3 sm:px-5 py-2 border-b border-[#2e1a21] bg-white/80 backdrop-blur-xl">
             <div className="flex items-center gap-2 min-w-0">
               <button
                 type="button"
                 onClick={() => setSidebarOpen(true)}
-                className="lg:hidden w-11 h-11 rounded-2xl flex items-center justify-center text-[#5c4a64] hover:bg-pink-50 cursor-pointer shrink-0"
+                className="lg:hidden w-11 h-11 rounded-2xl flex items-center justify-center text-[#d3bcc2] hover:bg-pink-50 cursor-pointer shrink-0"
                 aria-label="Abrir lista de personajes"
               >
                 {sidebarOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
               </button>
-              <h1 className="font-display text-base sm:text-lg font-bold text-[#2d1b33] truncate">
+              <h1 className="font-display text-base sm:text-lg font-bold text-[#f7e9ec] truncate">
                 {activeNav.label}
               </h1>
             </div>
@@ -2585,8 +2585,8 @@ export default function App() {
                     onClick={() => setActiveTab(item.id)}
                     className={`min-h-[40px] px-3.5 rounded-full text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       active
-                        ? 'bg-[#fdf2fa] text-[#be185d] border border-pink-200'
-                        : 'text-[#8a7891] hover:text-[#be185d] hover:bg-pink-50 border border-transparent'
+                        ? 'bg-[#1b0d12] text-[#f43f5e] border border-pink-200'
+                        : 'text-[#9d848b] hover:text-[#f43f5e] hover:bg-pink-50 border border-transparent'
                     }`}
                   >
                     {item.label}
@@ -2890,7 +2890,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setImportStatus(null)}
-                className="text-[#8a7891] hover:text-[#2d1b33] cursor-pointer"
+                className="text-[#9d848b] hover:text-[#f7e9ec] cursor-pointer"
                 aria-label="Cerrar aviso"
               >
                 <X className="w-3.5 h-3.5" />

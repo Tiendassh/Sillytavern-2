@@ -878,6 +878,87 @@ function publicVideoJob(job: ColabVideoJob): Record<string, unknown> {
 }
 
 /* ---------------------------------------------------------------------------
+   Video en vivo por personaje (sesiones en memoria + segmentos MP4 cortos
+   generados en cadena con la GPU del Colab y fallback a slideshow local).
+--------------------------------------------------------------------------- */
+
+export interface LiveVideoSegment {
+  n: number;
+  url: string;
+  poster?: string | null;
+  durationSec: number;
+  frames: number;
+  fps: number;
+  motor: string;
+  createdAt: number;
+  /** Ruta absoluta en disco; nunca se expone en la API. */
+  filePath: string;
+}
+
+export interface LiveVideoSession {
+  id: string;
+  personajeId: string;
+  personajeNombre: string;
+  status: 'starting' | 'live' | 'stopped' | 'error';
+  createdAt: number;
+  startedAt?: number;
+  stoppedAt?: number;
+  error?: string;
+  lastError?: string;
+  adultMode: boolean;
+  character: CharacterCard;
+  scene: SceneState;
+  style: string;
+  promptBase: string;
+  image?: string;
+  strength: number;
+  segments: LiveVideoSegment[];
+  nextN: number;
+  ackIndex: number;
+  consecutiveErrors: number;
+}
+
+const liveVideoSessions = new Map<string, LiveVideoSession>();
+
+function publicLiveSegment(seg: LiveVideoSegment): Record<string, unknown> {
+  return {
+    n: seg.n,
+    url: seg.url,
+    poster: seg.poster || null,
+    durationSec: seg.durationSec,
+    frames: seg.frames,
+    fps: seg.fps,
+    motor: seg.motor,
+  };
+}
+
+function publicLiveSession(session: LiveVideoSession): Record<string, unknown> {
+  const maxIdx = Math.max(0, session.segments.length - 1);
+  const ack = Math.min(Math.max(0, session.ackIndex), maxIdx);
+  const current = session.segments[ack] || null;
+  const next = session.segments[ack + 1] || null;
+  const elapsedMs = session.startedAt
+    ? (session.stoppedAt || Date.now()) - session.startedAt
+    : 0;
+  return {
+    ok: session.status !== 'error' || session.segments.length > 0,
+    id: session.id,
+    status: session.status,
+    personajeId: session.personajeId,
+    personajeNombre: session.personajeNombre,
+    adultMode: session.adultMode,
+    createdAt: session.createdAt,
+    startedAt: session.startedAt || null,
+    elapsedSec: Math.max(0, Math.floor(elapsedMs / 1000)),
+    segmentCount: session.segments.length,
+    current: current ? publicLiveSegment(current) : null,
+    next: next ? publicLiveSegment(next) : null,
+    segments: session.segments.slice(-8).map(publicLiveSegment),
+    error: session.error || session.lastError || null,
+  };
+}
+
+/* ---------------------------------------------------------------------------
    Sugerencias rápidas (POST /api/suggest) — fallback estático por escena
 --------------------------------------------------------------------------- */
 
@@ -4575,6 +4656,328 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
       'cinematic photo, 35mm, film grain, shallow depth of field, natural skin texture'
     );
   };
+
+  /* -------------------------------------------------------------------------
+     VIDEO EN VIVO — sesiones por personaje con segmentos MP4 encadenados.
+     POST /api/video/live/start
+     GET  /api/video/live/:id/status
+     POST /api/video/live/:id/ack   { n }
+     POST /api/video/live/:id/stop
+     GET  /api/video/live/:id/segment/:n
+  ------------------------------------------------------------------------- */
+
+  const LIVE_MOTION_PROMPTS = [
+    'mirando a cámara, sonriendo levemente, respirando y moviendo el cabello con naturalidad',
+    'girando suavemente la cabeza, parpadeando y manteniendo contacto visual con la cámara',
+    'haciendo un gesto cariñoso con la mano, inclinándose un poco hacia la cámara y sonriendo',
+    'apoyándose relajada, moviendo los hombros y mirando a cámara con expresión cálida',
+    'riéndose suavemente, tocándose el pelo y moviéndose con naturalidad frente a la cámara',
+  ];
+
+  function extractLastFrameDataUrl(mp4Path: string, outJpgPath: string): string | undefined {
+    try {
+      const r = spawnSync(
+        'ffmpeg',
+        ['-y', '-sseof', '-0.25', '-i', mp4Path, '-frames:v', '1', '-q:v', '3', outJpgPath],
+        { timeout: 20_000, stdio: 'ignore' }
+      );
+      if (r.status === 0 && fs.existsSync(outJpgPath) && fs.statSync(outJpgPath).size > 0) {
+        return `data:image/jpeg;base64,${fs.readFileSync(outJpgPath).toString('base64')}`;
+      }
+    } catch {
+      // fallback: se reutiliza la imagen base
+    }
+    return undefined;
+  }
+
+  async function generateLiveSegment(
+    session: LiveVideoSession,
+    n: number
+  ): Promise<LiveVideoSegment> {
+    const action = LIVE_MOTION_PROMPTS[n % LIVE_MOTION_PROMPTS.length];
+    const request = parseVideoRequest(action);
+    const basePrompt = buildVideoPrompt({
+      character: session.character,
+      scene: session.scene,
+      request,
+      adultMode: session.adultMode,
+    });
+    const prompt = [session.style, basePrompt, mediaRails(session.adultMode)]
+      .filter(Boolean)
+      .join(' ');
+    const slug = safePersonajeSlug(session.personajeId);
+    const dir = path.resolve(MEDIA_DIR, slug);
+    fs.mkdirSync(dir, { recursive: true });
+
+    try {
+      const result = await colabGenerateVideo({
+        prompt,
+        frames: COLAB_VIDEO_FRAMES,
+        fps: COLAB_VIDEO_FPS,
+        width: 480,
+        height: 832,
+        image: session.image,
+        strength: session.strength,
+        timeoutMs: 300_000,
+      });
+      const id = `live_${slug}_${session.id.slice(-5)}_${n}_${Date.now().toString(36)}`;
+      const ext = result.mime.includes('webm')
+        ? '.webm'
+        : result.mime.includes('quicktime')
+          ? '.mov'
+          : '.mp4';
+      const filename = `${id}${ext}`;
+      const target = path.resolve(dir, filename);
+      fs.writeFileSync(target, result.buffer);
+      let posterUrl: string | undefined;
+      if (ext === '.mp4') {
+        const posterName = `${id}.jpg`;
+        const posterPath = path.resolve(dir, posterName);
+        if (makeVideoPoster(target, posterPath)) {
+          posterUrl = `/api/galeria/file/${encodeURIComponent(slug)}/${encodeURIComponent(posterName)}`;
+        }
+      }
+      const url = `/api/galeria/file/${encodeURIComponent(slug)}/${encodeURIComponent(filename)}`;
+      const item: GaleriaItem = {
+        id,
+        personajeId: session.personajeId,
+        prompt,
+        archivo: path.relative(DATA_DIR, target),
+        url,
+        width: 480,
+        height: 832,
+        modelo: 'colab-gpu',
+        motor: 'colab',
+        tipo: 'video',
+        poster: posterUrl ? path.relative(DATA_DIR, path.resolve(dir, `${id}.jpg`)) : undefined,
+        posterUrl,
+        durationSec: Number((COLAB_VIDEO_FRAMES / COLAB_VIDEO_FPS).toFixed(2)),
+        fps: COLAB_VIDEO_FPS,
+        frames: COLAB_VIDEO_FRAMES,
+        trigger: 'live',
+        etiqueta: 'live',
+        createdAt: new Date().toISOString(),
+      };
+      registerGaleriaItem(item);
+      console.log(
+        `[live] ${session.personajeId} seg=${n} motor=colab (${(result.buffer.length / 1024).toFixed(0)} KB)`
+      );
+      return {
+        n,
+        url,
+        poster: posterUrl,
+        durationSec: item.durationSec || 3,
+        frames: COLAB_VIDEO_FRAMES,
+        fps: COLAB_VIDEO_FPS,
+        motor: 'colab',
+        createdAt: Date.now(),
+        filePath: target,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.warn(`[live] Colab falló en seg=${n} (${msg}); uso slideshow local.`);
+      invalidateColabHealth();
+      const item = await generateLocalSlideshowItem({
+        personajeId: session.personajeId,
+        personajeNombre: session.personajeNombre,
+        prompt,
+        imageBase64: session.image,
+        seconds: 3,
+        etiqueta: 'live',
+      });
+      const target = path.resolve(DATA_DIR, item.archivo);
+      return {
+        n,
+        url: item.url,
+        poster: item.posterUrl,
+        durationSec: item.durationSec || 3,
+        frames: COLAB_VIDEO_FRAMES,
+        fps: COLAB_VIDEO_FPS,
+        motor: item.motor || 'local-slideshow',
+        createdAt: Date.now(),
+        filePath: target,
+      };
+    }
+  }
+
+  async function runLiveLoop(session: LiveVideoSession): Promise<void> {
+    const isStopped = () => (session.status as string) === 'stopped';
+    while (!isStopped()) {
+      const n = session.nextN++;
+      try {
+        const seg = await generateLiveSegment(session, n);
+        if (isStopped()) break;
+        session.segments.push(seg);
+        session.consecutiveErrors = 0;
+        session.lastError = undefined;
+        if (session.status === 'starting') {
+          session.status = 'live';
+          session.startedAt = Date.now();
+        }
+        // Encadenar el último frame para dar continuidad al siguiente segmento.
+        const nextBase = extractLastFrameDataUrl(
+          seg.filePath,
+          path.resolve(path.dirname(seg.filePath), `.lastframe_${session.id}.jpg`)
+        );
+        if (nextBase) session.image = nextBase;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        session.lastError = msg;
+        session.consecutiveErrors += 1;
+        console.error(`[live] ${session.personajeId} seg=${n} error: ${msg}`);
+        if (session.segments.length === 0 || session.consecutiveErrors >= 3) {
+          session.status = 'error';
+          session.error = msg;
+          break;
+        }
+      }
+    }
+  }
+
+  app.post('/api/video/live/start', (req: Request, res: Response) => {
+    try {
+      const body = (req.body || {}) as {
+        character?: Partial<CharacterCard>;
+        personaje?: Partial<CharacterCard>;
+        personajeId?: string;
+        image?: string;
+        initImageBase64?: string;
+        referenceImageUrl?: string;
+        strength?: number;
+        adultMode?: boolean;
+        sceneState?: Partial<SceneState>;
+        mediaStyle?: string;
+        promptProfile?: string;
+        imageConfig?: Partial<ImageGenConfig>;
+      };
+      const char = (body.character || body.personaje || {}) as CharacterCard;
+      const charId = String(char.id || body.personajeId || '').trim();
+      if (!charId) {
+        res.status(400).json({ ok: false, error: 'Falta el personaje para transmitir en vivo.' });
+        return;
+      }
+      if (!char.name) char.name = charId;
+      const scene = migrateSceneState(body.sceneState, char);
+      const adultMode = body.adultMode === true;
+      const image =
+        normalizeImageDataUrl(body.image || body.initImageBase64 || body.referenceImageUrl) ||
+        resolveAvatarImageDataUrl(char.avatar);
+      const strength =
+        typeof body.strength === 'number' && Number.isFinite(body.strength)
+          ? Math.min(0.9, Math.max(0.1, body.strength))
+          : 0.45;
+      const style = resolveMediaStyle({
+        profileId: body.promptProfile,
+        mediaStyle: body.mediaStyle,
+        fallback: body.imageConfig?.stylePrompt,
+      });
+      const id = `live_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+      const session: LiveVideoSession = {
+        id,
+        personajeId: charId,
+        personajeNombre: char.name || charId,
+        status: 'starting',
+        createdAt: Date.now(),
+        adultMode,
+        character: char,
+        scene,
+        style,
+        promptBase: '',
+        image,
+        strength,
+        segments: [],
+        nextN: 0,
+        ackIndex: 0,
+        consecutiveErrors: 0,
+      };
+      liveVideoSessions.set(id, session);
+      void runLiveLoop(session);
+      res.status(201).json({
+        ok: true,
+        id,
+        sessionId: id,
+        status: 'starting',
+        statusUrl: `/api/video/live/${id}/status`,
+        stopUrl: `/api/video/live/${id}/stop`,
+        personajeId: charId,
+        estimatedSegmentSeconds: 70,
+      });
+    } catch (err) {
+      res.status(502).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'No se pudo iniciar el video en vivo.',
+      });
+    }
+  });
+
+  app.get('/api/video/live/:id/status', (req: Request, res: Response) => {
+    const session = liveVideoSessions.get(String(req.params.id || ''));
+    if (!session) {
+      res.status(404).json({ ok: false, error: 'Sesión de video en vivo inexistente o expirada.' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(publicLiveSession(session));
+  });
+
+  app.post('/api/video/live/:id/ack', (req: Request, res: Response) => {
+    const session = liveVideoSessions.get(String(req.params.id || ''));
+    if (!session) {
+      res.status(404).json({ ok: false, error: 'Sesión de video en vivo inexistente o expirada.' });
+      return;
+    }
+    const n = Number((req.body || {}).n);
+    const idx = session.segments.findIndex((seg) => seg.n === n);
+    if (Number.isFinite(n) && idx >= 0) {
+      session.ackIndex = idx;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(publicLiveSession(session));
+  });
+
+  app.post('/api/video/live/:id/stop', (req: Request, res: Response) => {
+    const session = liveVideoSessions.get(String(req.params.id || ''));
+    if (!session) {
+      res.status(404).json({ ok: false, error: 'Sesión de video en vivo inexistente o expirada.' });
+      return;
+    }
+    if (session.status !== 'stopped') {
+      session.status = 'stopped';
+      session.stoppedAt = Date.now();
+    }
+    const id = session.id;
+    setTimeout(() => {
+      const current = liveVideoSessions.get(id);
+      if (current && current.status === 'stopped') liveVideoSessions.delete(id);
+    }, 30 * 60 * 1000).unref?.();
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ...publicLiveSession(session), ok: true });
+  });
+
+  app.get('/api/video/live/:id/segment/:n', (req: Request, res: Response) => {
+    const session = liveVideoSessions.get(String(req.params.id || ''));
+    if (!session) {
+      res.status(404).json({ ok: false, error: 'Sesión de video en vivo inexistente o expirada.' });
+      return;
+    }
+    const n = Number(req.params.n);
+    const seg = session.segments.find((item) => item.n === n);
+    if (!seg) {
+      res.status(404).json({ ok: false, error: 'Segmento de video no disponible.' });
+      return;
+    }
+    const full = path.resolve(seg.filePath);
+    if (!full.startsWith(path.resolve(MEDIA_DIR) + path.sep) || !fs.existsSync(full)) {
+      res.status(404).json({ ok: false, error: 'Archivo de segmento no encontrado.' });
+      return;
+    }
+    const lower = full.toLowerCase();
+    res.setHeader(
+      'Content-Type',
+      lower.endsWith('.webm') ? 'video/webm' : lower.endsWith('.mov') ? 'video/quicktime' : 'video/mp4'
+    );
+    res.sendFile(full);
+  });
 
   // GET /api/prompt-profiles — devuelve el JSON tal cual (cacheado por mtime).
   app.get('/api/prompt-profiles', (_req: Request, res: Response) => {

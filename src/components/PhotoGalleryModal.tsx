@@ -173,7 +173,7 @@ export function PhotoGalleryModal({
 
   return (
     <div
-      className="fixed inset-0 z-[70] flex items-end sm:items-center justify-center bg-[#2d1b33]/35 backdrop-blur-sm p-0 sm:p-5"
+      className="fixed inset-0 z-[70] flex items-end sm:items-center justify-center bg-[#f7e9ec]/35 backdrop-blur-sm p-0 sm:p-5"
       onClick={onClose}
     >
       <div
@@ -183,7 +183,7 @@ export function PhotoGalleryModal({
         aria-modal="true"
         aria-label={`Galería de ${personajeNombre}`}
       >
-      <header className="shrink-0 flex items-center gap-2 px-4 pt-[max(0.9rem,env(safe-area-inset-top))] pb-3 border-b border-[#f1e3f3] bg-white">
+      <header className="shrink-0 flex items-center gap-2 px-4 pt-[max(0.9rem,env(safe-area-inset-top))] pb-3 border-b border-[#2e1a21] bg-white">
         <div className="min-w-0 flex-1">
           <h2 className="font-display text-base font-semibold text-slate-100 truncate">
             Galería de {personajeNombre}
@@ -215,7 +215,7 @@ export function PhotoGalleryModal({
         </button>
       </header>
 
-      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 py-3 pb-[max(1rem,env(safe-area-inset-bottom))] bg-[#fdf8fc]">
+      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 py-3 pb-[max(1rem,env(safe-area-inset-bottom))] bg-[#120c0f]">
         {error && (
           <div className="mx-1 mb-3 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-200">
             {error}

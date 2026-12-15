@@ -22,14 +22,14 @@ const SIZE_CLASSES: Record<NonNullable<AvatarProps['size']>, string> = {
 };
 
 const AVATAR_COLOR_PALETTES = [
-  'from-pink-400 via-fuchsia-500 to-violet-500 text-white',
-  'from-rose-400 via-pink-500 to-fuchsia-500 text-white',
-  'from-violet-400 via-purple-500 to-fuchsia-500 text-white',
-  'from-fuchsia-400 via-pink-500 to-rose-400 text-white',
-  'from-purple-400 via-violet-500 to-pink-400 text-white',
-  'from-pink-300 via-rose-400 to-violet-400 text-white',
-  'from-violet-300 via-fuchsia-400 to-pink-400 text-white',
-  'from-rose-300 via-pink-400 to-purple-400 text-white',
+  'from-rose-500 via-rose-600 to-rose-700 text-white',
+  'from-rose-500 via-rose-600 to-rose-700 text-white',
+  'from-violet-400 via-rose-700 to-rose-700 text-white',
+  'from-fuchsia-400 via-rose-600 to-rose-600 text-white',
+  'from-purple-400 via-violet-500 to-rose-700 text-white',
+  'from-rose-500 via-rose-500 to-rose-500 text-white',
+  'from-violet-300 via-rose-500 to-rose-700 text-white',
+  'from-rose-500 via-rose-500 to-rose-500 text-white',
 ];
 
 function deriveColorPalette(name: string): string {
@@ -78,7 +78,7 @@ export function Avatar({
   const paletteClass = deriveColorPalette(name);
 
   const ringClass = speaking
-    ? 'border-2 border-pink-400 ring-[3px] ring-pink-300/60 ring-offset-2 ring-offset-white'
+    ? 'border-2 border-pink-400 ring-[3px] ring-rose-500/60 ring-offset-2 ring-offset-white'
     : 'border-2 border-white shadow-[0_2px_10px_rgba(190,110,180,0.18)]';
 
   const content =

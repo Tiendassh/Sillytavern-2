@@ -1440,17 +1440,17 @@ export function SettingsView({
               Al elegir un perfil se aplican su system prompt, su nota posterior al historial y su
               estilo visual para foto y video. Después podés editar los textos a mano.
             </p>
-            <label className="mt-3 flex items-start gap-2.5 rounded-lg border border-pink-200 bg-[#fdf2fa] px-3 py-2.5 text-xs text-[#5c4a64] cursor-pointer">
+            <label className="mt-3 flex items-start gap-2.5 rounded-lg border border-pink-200 bg-[#1b0d12] px-3 py-2.5 text-xs text-[#d3bcc2] cursor-pointer">
               <input
                 type="checkbox"
                 checked={chatConfig.adultMode === true}
                 onChange={(e) =>
                   onChangeChatConfig({ adultMode: e.target.checked })
                 }
-                className="accent-pink-500 w-4 h-4 mt-0.5"
+                className="accent-rose-600 w-4 h-4 mt-0.5"
               />
               <span>
-                <strong className="text-[#be185d]">Modo adulto +18</strong>: inyecta una directiva explícita
+                <strong className="text-[#f43f5e]">Modo adulto +18</strong>: inyecta una directiva explícita
                 para personajes adultos, sin moralizar ni romper personaje, y evita censura en los prompts de
                 imagen y video. Respeta los system prompts del personaje y del usuario.
               </span>

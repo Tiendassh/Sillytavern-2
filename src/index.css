@@ -2,32 +2,32 @@
 
 @layer base {
   :root {
-    color-scheme: light;
+    color-scheme: dark;
     --font-display: 'Outfit', system-ui, sans-serif;
     --font-sans: 'Plus Jakarta Sans', system-ui, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, monospace;
 
-    /* Paleta Candy: superficies claras con acentos rosa / violeta */
-    --surface-0: #fdf7fb;
-    --surface-1: #ffffff;
-    --surface-2: #fbf2fa;
-    --surface-3: #f7ecfb;
-    --border-subtle: #f1e3f3;
-    --border-strong: #e7d3ec;
-    --accent: #f43f8e;
-    --accent-pink: #ff5fa2;
-    --accent-violet: #a855f7;
-    --accent-violet-soft: #c084fc;
-    --accent-soft: rgba(244, 63, 142, 0.1);
-    --text-primary: #2d1b33;
-    --text-secondary: #5c4a64;
-    --text-muted: #8a7891;
-    --shadow-panel: 0 12px 40px rgba(190, 110, 180, 0.14);
-    --shadow-soft: 0 4px 18px rgba(190, 110, 180, 0.1);
+    /* Tema oscuro carmesí: carbón casi negro con acentos rojos intensos */
+    --surface-0: #090607;
+    --surface-1: #130c0f;
+    --surface-2: #1a1014;
+    --surface-3: #221217;
+    --border-subtle: #2e1a21;
+    --border-strong: #4a1f2b;
+    --accent: #e11d48;
+    --accent-pink: #f43f5e;
+    --accent-violet: #dc2626;
+    --accent-violet-soft: #fb7185;
+    --accent-soft: rgba(225, 29, 72, 0.14);
+    --text-primary: #f7e9ec;
+    --text-secondary: #d3bcc2;
+    --text-muted: #9d848b;
+    --shadow-panel: 0 12px 40px rgba(0, 0, 0, 0.5);
+    --shadow-soft: 0 4px 18px rgba(0, 0, 0, 0.35);
 
     --status-ok: #22c55e;
-    --status-warn: #a855f7;
-    --status-lila: #a855f7;
+    --status-warn: #f43f5e;
+    --status-lila: #f43f5e;
     --status-down: #ef4444;
   }
 
@@ -92,6 +92,17 @@
   }
 }
 
+@keyframes livePulse {
+  0%, 100% {
+    opacity: 1;
+    box-shadow: 0 0 0 0 rgba(244, 63, 94, 0.55);
+  }
+  50% {
+    opacity: 0.55;
+    box-shadow: 0 0 0 5px rgba(244, 63, 94, 0);
+  }
+}
+
 .animate-ken-burns {
   animation: kenBurnsDrift 40s ease-in-out infinite alternate;
   will-change: transform;
@@ -105,9 +116,14 @@
   animation: candyFadeUp 220ms ease-out both;
 }
 
+.live-dot-pulse {
+  animation: livePulse 1.4s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-ken-burns,
-  .candy-msg-in {
+  .candy-msg-in,
+  .live-dot-pulse {
     animation: none;
   }
 }
@@ -122,16 +138,16 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(190, 140, 200, 0.28);
+  background: rgba(225, 29, 72, 0.32);
   border-radius: 999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(244, 63, 142, 0.45);
+  background: rgba(244, 63, 94, 0.55);
 }
 
 /* ---------------------------------------------------------------------------
-   Capa visual Candy: superficies, botones, burbujas, riel y bottom-sheets.
+   Capa visual oscura carmesí: superficies, botones, burbujas, riel y sheets.
 --------------------------------------------------------------------------- */
 
 .panel-surface {
@@ -142,7 +158,7 @@
 }
 
 .glass-panel {
-  background: rgba(255, 255, 255, 0.78);
+  background: rgba(19, 12, 15, 0.82);
   border: 1px solid var(--border-subtle);
   backdrop-filter: blur(16px) saturate(140%);
   -webkit-backdrop-filter: blur(16px) saturate(140%);
@@ -166,58 +182,58 @@
 
 .status-dot--ok {
   background: var(--status-ok);
-  box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.16);
+  box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.18);
 }
 
 .status-dot--warn {
   background: var(--status-warn);
-  box-shadow: 0 0 0 3px rgba(168, 85, 247, 0.18);
+  box-shadow: 0 0 0 3px rgba(244, 63, 94, 0.2);
 }
 
 .status-dot--down {
   background: var(--status-down);
-  box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.16);
+  box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.18);
 }
 
 .badge-violet {
-  background: rgba(244, 63, 142, 0.1);
-  border: 1px solid rgba(244, 63, 142, 0.28);
-  color: #be185d;
+  background: rgba(225, 29, 72, 0.14);
+  border: 1px solid rgba(225, 29, 72, 0.38);
+  color: #fda4af;
 }
 
 /* Shell principal */
 .candy-shell {
   background:
-    radial-gradient(circle at 12% 0%, rgba(255, 95, 162, 0.1), transparent 42%),
-    radial-gradient(circle at 88% 100%, rgba(168, 85, 247, 0.1), transparent 46%),
+    radial-gradient(circle at 12% 0%, rgba(225, 29, 72, 0.16), transparent 42%),
+    radial-gradient(circle at 88% 100%, rgba(127, 29, 29, 0.22), transparent 46%),
     var(--surface-0);
 }
 
 .candy-rail {
-  background: linear-gradient(180deg, #ffffff 0%, #fdf3fb 100%);
+  background: linear-gradient(180deg, #110a0d 0%, #1a0c11 100%);
   border-right: 1px solid var(--border-subtle);
 }
 
 .candy-sidebar {
-  background: rgba(255, 255, 255, 0.86);
+  background: rgba(15, 10, 12, 0.9);
   border-right: 1px solid var(--border-subtle);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
 }
 
 .candy-card {
-  background: #ffffff;
+  background: var(--surface-1);
   border: 1px solid var(--border-subtle);
   border-radius: 20px;
   box-shadow: var(--shadow-soft);
 }
 
 .candy-gradient {
-  background: linear-gradient(135deg, #ff5fa2 0%, #f43f8e 42%, #a855f7 100%);
+  background: linear-gradient(135deg, #f43f5e 0%, #e11d48 42%, #7f1d1d 100%);
 }
 
 .candy-gradient-text {
-  background: linear-gradient(135deg, #ff5fa2 0%, #a855f7 100%);
+  background: linear-gradient(135deg, #fb7185 0%, #e11d48 100%);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
@@ -242,29 +258,29 @@
 }
 
 .candy-btn--primary {
-  background: linear-gradient(135deg, #ff5fa2, #f43f8e 45%, #a855f7);
+  background: linear-gradient(135deg, #f43f5e, #e11d48 45%, #7f1d1d);
   color: #ffffff;
-  box-shadow: 0 6px 18px rgba(244, 63, 142, 0.28);
+  box-shadow: 0 6px 18px rgba(225, 29, 72, 0.35);
 }
 
 .candy-btn--primary:hover {
-  box-shadow: 0 8px 22px rgba(244, 63, 142, 0.36);
+  box-shadow: 0 8px 22px rgba(225, 29, 72, 0.48);
 }
 
 .candy-btn--soft {
-  background: #ffffff;
-  color: #7e3a76;
+  background: #1c1115;
+  color: #fda4af;
   border: 1px solid var(--border-subtle);
-  box-shadow: 0 2px 10px rgba(190, 110, 180, 0.08);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.28);
 }
 
 .candy-btn--soft:hover {
-  border-color: rgba(244, 63, 142, 0.4);
-  color: #be185d;
+  border-color: rgba(244, 63, 94, 0.55);
+  color: #fecdd3;
 }
 
 .candy-input {
-  background: #fdf8fc;
+  background: #150d10;
   border: 1px solid var(--border-subtle);
   border-radius: 14px;
   color: var(--text-primary);
@@ -273,40 +289,40 @@
 
 .candy-input:focus {
   outline: none;
-  border-color: rgba(244, 63, 142, 0.55);
-  box-shadow: 0 0 0 3px rgba(244, 63, 142, 0.12);
+  border-color: rgba(244, 63, 94, 0.65);
+  box-shadow: 0 0 0 3px rgba(225, 29, 72, 0.18);
 }
 
 .candy-sheet {
-  background: #ffffff;
-  box-shadow: 0 -18px 60px rgba(80, 30, 80, 0.18);
+  background: #140d10;
+  box-shadow: 0 -18px 60px rgba(0, 0, 0, 0.55);
 }
 
 .candy-bubble--assistant {
-  background: #ffffff;
+  background: #171014;
   border: 1px solid var(--border-subtle);
   color: var(--text-primary);
-  box-shadow: 0 4px 16px rgba(190, 110, 180, 0.1);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.32);
   border-bottom-left-radius: 8px;
 }
 
 .candy-bubble--user {
-  background: linear-gradient(135deg, #ff5fa2 0%, #f43f8e 45%, #a855f7 100%);
+  background: linear-gradient(135deg, #f43f5e 0%, #e11d48 45%, #7f1d1d 100%);
   color: #ffffff;
-  box-shadow: 0 6px 20px rgba(244, 63, 142, 0.24);
+  box-shadow: 0 6px 20px rgba(225, 29, 72, 0.32);
   border-bottom-right-radius: 8px;
 }
 
 .candy-chip {
-  background: #ffffff;
-  border: 1px solid rgba(244, 63, 142, 0.22);
-  color: #7e3a76;
-  box-shadow: 0 2px 10px rgba(190, 110, 180, 0.08);
+  background: #1b1014;
+  border: 1px solid rgba(225, 29, 72, 0.35);
+  color: #fda4af;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.28);
 }
 
 .candy-chip:hover {
-  border-color: rgba(244, 63, 142, 0.5);
-  color: #be185d;
+  border-color: rgba(244, 63, 94, 0.6);
+  color: #fecdd3;
 }
 
 /* Telegram Mini App y móviles: respetar notch y barras del sistema. */
@@ -316,98 +332,101 @@
 }
 
 /* ---------------------------------------------------------------------------
-   Remapeo de utilidades oscuras heredadas -> tema Candy claro.
-   Se aplica solo dentro de la app para no afectar visores oscuros.
+   Remapeo de utilidades heredadas (slate/violet) -> tema oscuro rojo.
 --------------------------------------------------------------------------- */
 
 .candy-app [class*="bg-[#0d1117]"],
 .candy-app [class*="bg-[#0a0a0c]"] {
-  background-color: #fdf8fc !important;
+  background-color: #090607 !important;
 }
 
 .candy-app [class*="bg-[#131922]"],
 .candy-app [class*="bg-[#11161f]"],
 .candy-app [class*="bg-[#151c28]"] {
-  background-color: #ffffff !important;
+  background-color: #130c0f !important;
 }
 
 .candy-app [class*="bg-[#1a2230]"] {
-  background-color: #fdf2fa !important;
+  background-color: #1c1115 !important;
 }
 
 .candy-app [class*="bg-slate-800"],
 .candy-app [class*="bg-slate-700"] {
-  background-color: #fbf3fb !important;
+  background-color: #1a1014 !important;
 }
 
 .candy-app [class*="bg-slate-900"] {
-  background-color: #f8eef8 !important;
+  background-color: #120b0e !important;
 }
 
 .candy-app [class*="text-slate-100"],
 .candy-app [class*="text-[#f2f2f2]"] {
-  color: #2d1b33 !important;
+  color: #f7e9ec !important;
+}
+
+.candy-app [class*="text-slate-950"] {
+  color: #ffffff !important;
 }
 
 .candy-app [class*="text-slate-200"] {
-  color: #3b2742 !important;
+  color: #ecd8dd !important;
 }
 
 .candy-app [class*="text-slate-300"] {
-  color: #5c4a64 !important;
+  color: #d3bcc2 !important;
 }
 
 .candy-app [class*="text-slate-400"] {
-  color: #8a7891 !important;
+  color: #9d848b !important;
 }
 
 .candy-app [class*="text-slate-500"] {
-  color: #a594ab !important;
+  color: #8a737a !important;
 }
 
 .candy-app [class*="text-violet-200"],
 .candy-app [class*="text-violet-300"] {
-  color: #a855f7 !important;
+  color: #fb7185 !important;
 }
 
 .candy-app [class*="text-emerald-200"],
 .candy-app [class*="text-emerald-300"] {
-  color: #059669 !important;
+  color: #34d399 !important;
 }
 
 .candy-app [class*="text-red-200"],
 .candy-app [class*="text-red-300"] {
-  color: #e11d48 !important;
+  color: #fda4af !important;
 }
 
 .candy-app [class*="border-slate-800"],
 .candy-app [class*="border-slate-700"],
 .candy-app [class*="border-slate-600"],
 .candy-app [class*="border-white/"] {
-  border-color: #f1e3f3 !important;
+  border-color: #2e1a21 !important;
 }
 
 .candy-app [class*="border-violet-400"],
 .candy-app [class*="border-violet-300"],
 .candy-app [class*="border-violet-700"],
 .candy-app [class*="border-violet-800"] {
-  border-color: rgba(244, 63, 142, 0.38) !important;
+  border-color: rgba(244, 63, 94, 0.42) !important;
 }
 
 .candy-app [class*="border-red-"] {
-  border-color: #fecdd3 !important;
+  border-color: #7f1d1d !important;
 }
 
 .candy-app [class*="border-emerald-"] {
-  border-color: #bbf7d0 !important;
+  border-color: #14532d !important;
 }
 
 .candy-app [class~="bg-violet-400"],
 .candy-app [class~="bg-violet-300"] {
-  background: linear-gradient(135deg, #ff5fa2 0%, #f43f8e 45%, #a855f7 100%) !important;
+  background: linear-gradient(135deg, #f43f5e 0%, #e11d48 45%, #7f1d1d 100%) !important;
   color: #ffffff !important;
   border-color: transparent !important;
-  box-shadow: 0 6px 18px rgba(244, 63, 142, 0.26);
+  box-shadow: 0 6px 18px rgba(225, 29, 72, 0.32);
 }
 
 .candy-app [class~="bg-violet-400"] *,
@@ -417,13 +436,25 @@
 
 .candy-app [class*="bg-violet-400/"],
 .candy-app [class*="bg-violet-300/"] {
-  background-color: rgba(244, 63, 142, 0.1) !important;
+  background-color: rgba(225, 29, 72, 0.14) !important;
+}
+
+.candy-app [class*="bg-violet-950"] {
+  background-color: rgba(127, 29, 29, 0.22) !important;
+}
+
+.candy-app [class*="hover:bg-violet-400/"]:hover {
+  background-color: rgba(225, 29, 72, 0.22) !important;
+}
+
+.candy-app [class*="hover:bg-violet-300"]:hover {
+  background: linear-gradient(135deg, #fb7185, #dc2626) !important;
 }
 
 .candy-app [class*="bg-emerald-5"],
 .candy-app [class*="bg-emerald-9"],
 .candy-app [class*="bg-emerald-4"] {
-  background-color: #ecfdf5 !important;
+  background-color: #0f2a1f !important;
 }
 
 .candy-app [class~="bg-emerald-500"] {
@@ -433,41 +464,89 @@
 
 .candy-app [class*="bg-red-9"],
 .candy-app [class*="bg-red-5"] {
-  background-color: #fff1f2 !important;
+  background-color: #2a0d12 !important;
 }
 
 .candy-app [class*="bg-red-600"] {
-  background: #ef4444 !important;
+  background: #dc2626 !important;
 }
 
 .candy-app [class*="placeholder:text-slate-500"]::placeholder {
-  color: #b7a6bd !important;
+  color: #7d6a70 !important;
 }
 
 .candy-app [class*="hover:bg-slate-800"]:hover,
 .candy-app [class*="hover:bg-slate-700"]:hover,
 .candy-app [class*="hover:bg-white/"]:hover {
-  background-color: #fdf2fa !important;
+  background-color: #1f1015 !important;
 }
 
 .candy-app [class*="hover:bg-violet-300"]:hover {
-  background: linear-gradient(135deg, #ff77b3, #b56cf9) !important;
+  background: linear-gradient(135deg, #fb7185, #dc2626) !important;
+}
+
+/* Utilidades claras/rosas puntuales del rediseño -> rojo oscuro */
+.candy-app .bg-white,
+.candy-app .bg-white\/70,
+.candy-app .bg-white\/80,
+.candy-app .bg-white\/85,
+.candy-app .bg-white\/90,
+.candy-app .bg-white\/95,
+.candy-app .hover\:bg-white:hover {
+  background-color: #130c0f !important;
+}
+
+.candy-app [class*="bg-pink-50"],
+.candy-app [class*="bg-rose-50"] {
+  background-color: #1f0c12 !important;
+}
+
+.candy-app [class*="bg-pink-100"],
+.candy-app [class*="bg-rose-100"] {
+  background-color: #2a1018 !important;
+}
+
+.candy-app [class*="border-pink-200"],
+.candy-app [class*="border-pink-300"],
+.candy-app [class*="border-pink-400"],
+.candy-app [class*="border-rose-200"] {
+  border-color: #3a1a22 !important;
+}
+
+.candy-app [class*="text-rose-600"],
+.candy-app [class*="text-rose-700"] {
+  color: #fb7185 !important;
+}
+
+.candy-app [class*="hover:bg-pink-50"]:hover,
+.candy-app [class*="hover:bg-rose-50"]:hover,
+.candy-app [class*="hover:bg-pink-100"]:hover,
+.candy-app [class*="hover:bg-rose-100"]:hover {
+  background-color: #241016 !important;
+}
+
+.candy-app [class*="hover:border-pink-200"]:hover {
+  border-color: #7f1d1d !important;
+}
+
+.candy-app [class*="focus:border-pink-300"]:focus {
+  border-color: #e11d48 !important;
 }
 
 .candy-app select,
 .candy-app input,
 .candy-app textarea {
-  color: #2d1b33;
+  color: #f7e9ec;
 }
 
 .candy-app select option {
-  background: #ffffff;
-  color: #2d1b33;
+  background: #130c0f;
+  color: #f7e9ec;
 }
 
 .candy-app input::placeholder,
 .candy-app textarea::placeholder {
-  color: #b7a6bd;
+  color: #7d6a70;
 }
 
 /* Excepciones para visores/overlays que deben seguir oscuros */
@@ -475,15 +554,15 @@
 .candy-app .candy-visor [class*="text-slate-200"],
 .candy-app .candy-visor [class*="text-slate-300"],
 .candy-app .candy-visor [class*="text-slate-400"] {
-  color: #f3e8f8 !important;
+  color: #f3e8ea !important;
 }
 
 .candy-app .candy-visor [class*="text-slate-400"] {
-  color: #cbb8d4 !important;
+  color: #cbb8c0 !important;
 }
 
 .candy-app .candy-visor [class*="bg-slate-900"] {
-  background-color: rgba(20, 12, 24, 0.72) !important;
+  background-color: rgba(12, 6, 8, 0.78) !important;
 }
 
 .candy-app .candy-visor [class*="border-slate-700"],

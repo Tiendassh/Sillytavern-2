@@ -12,6 +12,7 @@ import {
   Pause,
   Play,
   Plus,
+  Radio,
   RotateCcw,
   RefreshCw,
   Send,
@@ -119,6 +120,13 @@ interface ChatViewProps {
   onCloseAvatarVisor?: () => void;
 }
 
+interface LiveVideoSegment {
+  n: number;
+  url: string;
+  poster?: string | null;
+  durationSec?: number;
+}
+
 function formatBroadcastClock(totalSec: number): string {
   const safe = Math.max(0, Math.floor(totalSec));
   const hrs = Math.floor(safe / 3600);
@@ -185,6 +193,20 @@ export function ChatView({
   const [immersed, setImmersed] = useState(false);
   const [subtitleExpanded, setSubtitleExpanded] = useState(false);
   const [liveSeconds, setLiveSeconds] = useState(0);
+  const [liveSession, setLiveSession] = useState<{ id: string } | null>(null);
+  const [liveStatus, setLiveStatus] = useState<string | null>(null);
+  const [liveStarting, setLiveStarting] = useState(false);
+  const [liveError, setLiveError] = useState<string | null>(null);
+  const [liveElapsed, setLiveElapsed] = useState(0);
+  const [liveSlots, setLiveSlots] = useState<{ a: LiveVideoSegment | null; b: LiveVideoSegment | null }>({
+    a: null,
+    b: null,
+  });
+  const [liveFront, setLiveFront] = useState<'a' | 'b'>('a');
+  const [liveCrossfade, setLiveCrossfade] = useState(false);
+  const liveFrontRef = useRef<'a' | 'b'>('a');
+  const liveSwappingRef = useRef(false);
+  const liveAckRef = useRef(-1);
   const [isListening, setIsListening] = useState(false);
   const [micHint, setMicHint] = useState<string | null>(null);
   const [autodetectBanner, setAutodetectBanner] = useState<string | null>(null);
@@ -305,6 +327,188 @@ export function ChatView({
       setLiveSeconds((s) => s + 1);
     }, 1000);
     return () => window.clearInterval(id);
+  }, [character.id]);
+
+  // -----------------------------------------------------------------------
+  // Video en vivo del personaje (stream de segmentos MP4 encadenados)
+  // -----------------------------------------------------------------------
+  const resetLivePlayer = () => {
+    setLiveSlots({ a: null, b: null });
+    setLiveFront('a');
+    liveFrontRef.current = 'a';
+    liveSwappingRef.current = false;
+    liveAckRef.current = -1;
+    setLiveCrossfade(false);
+  };
+
+  const handleStartLive = async () => {
+    if (liveStarting || liveSession) return;
+    setLiveStarting(true);
+    setLiveError(null);
+    setLiveStatus('starting');
+    setLiveElapsed(0);
+    resetLivePlayer();
+    try {
+      const res = await apiFetch('/api/video/live/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          character,
+          adultMode: adultMode === true,
+          strength: 0.45,
+        }),
+      });
+      const data = (await res.json().catch(() => null)) as
+        | { ok?: boolean; id?: string; sessionId?: string; error?: string }
+        | null;
+      const id = data?.id || data?.sessionId;
+      if (!res.ok || !data?.ok || !id) {
+        throw new Error(data?.error || `No se pudo iniciar el vivo (HTTP ${res.status}).`);
+      }
+      setLiveSession({ id });
+    } catch (err) {
+      setLiveStatus('error');
+      setLiveError(err instanceof Error ? err.message : 'No se pudo iniciar el video en vivo.');
+      setLiveStarting(false);
+    }
+  };
+
+  const handleStopLive = async () => {
+    const id = liveSession?.id;
+    if (id) {
+      try {
+        await apiFetch(`/api/video/live/${id}/stop`, { method: 'POST' });
+      } catch {
+        // La sesión se limpia igual en el cliente.
+      }
+    }
+    setLiveSession(null);
+    setLiveStarting(false);
+    setLiveStatus(null);
+    setLiveError(null);
+    setLiveElapsed(0);
+    resetLivePlayer();
+  };
+
+  const handleLiveCanPlay = (slotKey: 'a' | 'b') => {
+    if (liveSwappingRef.current) return;
+    if (liveFrontRef.current === slotKey) return;
+    const candidate = liveSlots[slotKey];
+    if (!candidate) return;
+    const oldKey = slotKey === 'a' ? 'b' : 'a';
+    const oldN = liveSlots[oldKey]?.n;
+    liveSwappingRef.current = true;
+    setLiveCrossfade(true);
+    window.setTimeout(() => {
+      liveFrontRef.current = slotKey;
+      setLiveFront(slotKey);
+      setLiveCrossfade(false);
+      liveSwappingRef.current = false;
+      if (liveSession?.id && candidate.n > liveAckRef.current) {
+        liveAckRef.current = candidate.n;
+        void apiFetch(`/api/video/live/${liveSession.id}/ack`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ n: candidate.n }),
+        }).catch(() => {});
+      }
+      window.setTimeout(() => {
+        setLiveSlots((prev) => {
+          if (oldN !== undefined && prev[oldKey]?.n === oldN) {
+            return { ...prev, [oldKey]: null };
+          }
+          return prev;
+        });
+      }, 700);
+    }, 550);
+  };
+
+  useEffect(() => {
+    if (!liveSession) return;
+    setLiveElapsed(0);
+    const timer = window.setInterval(() => setLiveElapsed((s) => s + 1), 1000);
+    return () => window.clearInterval(timer);
+  }, [liveSession?.id]);
+
+  useEffect(() => {
+    if (!liveSession) return;
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const res = await apiFetch(`/api/video/live/${liveSession.id}/status`);
+        const data = (await res.json().catch(() => null)) as
+          | {
+              ok?: boolean;
+              status?: string;
+              current?: LiveVideoSegment | null;
+              next?: LiveVideoSegment | null;
+              error?: string | null;
+            }
+          | null;
+        if (cancelled) return;
+        if (!res.ok || !data) {
+          setLiveError(data?.error || `No se pudo consultar el vivo (HTTP ${res.status}).`);
+          return;
+        }
+        if (typeof data.status === 'string') setLiveStatus(data.status);
+        if (data.error) setLiveError(data.error);
+        if (data.status === 'error' && !data.current) {
+          setLiveError(data.error || 'La GPU no pudo generar el video en vivo.');
+        }
+        const current = data.current || null;
+        const next = data.next || null;
+        setLiveSlots((prev) => {
+          const fk = liveFrontRef.current;
+          const ok = fk === 'a' ? 'b' : 'a';
+          const updated = { ...prev };
+          let changed = false;
+          const frontSeg = updated[fk];
+          if (current && !frontSeg) {
+            updated[fk] = current;
+            changed = true;
+          } else if (current && frontSeg && current.n > frontSeg.n && !liveSwappingRef.current) {
+            updated[ok] = current;
+            changed = true;
+          }
+          const active = updated[fk];
+          if (next && active && next.n > active.n && !liveSwappingRef.current) {
+            if (!updated[ok] || updated[ok]?.n !== next.n) {
+              updated[ok] = next;
+              changed = true;
+            }
+          }
+          return changed ? updated : prev;
+        });
+      } catch (err) {
+        if (!cancelled) {
+          setLiveError(err instanceof Error ? err.message : 'Error de conexión con el vivo.');
+        }
+      }
+    };
+    void poll();
+    const id = window.setInterval(() => void poll(), 2000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, [liveSession?.id]);
+
+  useEffect(() => {
+    const id = liveSession?.id;
+    return () => {
+      if (id) {
+        void apiFetch(`/api/video/live/${id}/stop`, { method: 'POST' }).catch(() => {});
+      }
+    };
+  }, [liveSession?.id]);
+
+  useEffect(() => {
+    setLiveSession(null);
+    setLiveStarting(false);
+    setLiveStatus(null);
+    setLiveError(null);
+    setLiveElapsed(0);
+    resetLivePlayer();
   }, [character.id]);
 
   // visualViewport keyboard awareness on mobile so input never disappears under keyboard
@@ -655,7 +859,7 @@ export function ChatView({
   const statusDotClass = chatError || audioState.error
     ? 'bg-red-400'
     : isGenerating || isSpeaking
-      ? 'bg-pink-400 animate-pulse'
+      ? 'bg-rose-600 animate-pulse'
       : 'bg-emerald-400';
 
   const showTypingDots =
@@ -726,7 +930,7 @@ export function ChatView({
         className={`mt-1.5 inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full text-[11px] font-semibold transition-colors cursor-pointer ${
           isThisPlaying
             ? 'candy-gradient text-white'
-            : 'bg-[#fdf2fa] text-[#be185d] hover:bg-pink-100'
+            : 'bg-[#1b0d12] text-[#f43f5e] hover:bg-pink-100'
         }`}
         aria-label={isThisPlaying ? 'Pausar voz' : 'Escuchar mensaje'}
         title={isThisPlaying ? 'Pausar voz' : 'Escuchar mensaje'}
@@ -746,7 +950,7 @@ export function ChatView({
   return (
     <div
       style={mobileFrameStyle}
-      className="relative w-full h-full min-h-0 flex flex-col overflow-hidden bg-[#fdf7fb] select-none"
+      className="relative w-full h-full min-h-0 flex flex-col overflow-hidden bg-[#090607] select-none"
     >
       {/* Fondo suave con la escena activa (foto del personaje) */}
       {activeSceneSrc && !sceneImageFailed && (
@@ -760,16 +964,16 @@ export function ChatView({
       )}
       <div
         aria-hidden="true"
-        className="absolute inset-0 pointer-events-none bg-gradient-to-b from-white/55 via-[#fdf7fb]/85 to-[#fdf7fb]"
+        className="absolute inset-0 pointer-events-none bg-gradient-to-b from-white/55 via-[#090607]/85 to-[#090607]"
       />
 
       {/* Header del chat */}
-      <header className="relative z-20 shrink-0 h-[60px] px-2.5 sm:px-5 flex items-center justify-between gap-2 bg-white/85 backdrop-blur-xl border-b border-[#f1e3f3]">
+      <header className="relative z-20 shrink-0 h-[60px] px-2.5 sm:px-5 flex items-center justify-between gap-2 bg-white/85 backdrop-blur-xl border-b border-[#2e1a21]">
         <div className="flex items-center gap-2 min-w-0">
           <button
             type="button"
             onClick={onOpenSidebar}
-            className="lg:hidden w-11 h-11 -ml-1 rounded-2xl flex items-center justify-center text-[#5c4a64] hover:bg-pink-50 cursor-pointer shrink-0"
+            className="lg:hidden w-11 h-11 -ml-1 rounded-2xl flex items-center justify-center text-[#d3bcc2] hover:bg-pink-50 cursor-pointer shrink-0"
             aria-label="Abrir personajes"
           >
             <Menu className="w-5 h-5" />
@@ -789,16 +993,16 @@ export function ChatView({
               online
             />
             <div className="min-w-0 text-left">
-              <div className="font-display text-sm sm:text-base font-bold text-[#2d1b33] truncate leading-tight">
+              <div className="font-display text-sm sm:text-base font-bold text-[#f7e9ec] truncate leading-tight">
                 {character.name}
               </div>
-              <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#8a7891] leading-tight">
+              <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#9d848b] leading-tight">
                 <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${statusDotClass}`} />
                 <span className="truncate">
                   {isGenerating ? 'Escribiendo…' : 'Online'}
                 </span>
                 {activePromptProfileName && (
-                  <span className="hidden md:inline text-[#a855f7] truncate">
+                  <span className="hidden md:inline text-[#f43f5e] truncate">
                     · {activePromptProfileName}
                   </span>
                 )}
@@ -812,7 +1016,7 @@ export function ChatView({
             <button
               type="button"
               onClick={onOpenGallery}
-              className="hidden sm:flex w-11 h-11 items-center justify-center rounded-full text-[#7e3a76] hover:bg-pink-50 hover:text-[#be185d] transition-colors cursor-pointer shrink-0"
+              className="hidden sm:flex w-11 h-11 items-center justify-center rounded-full text-[#fda4af] hover:bg-pink-50 hover:text-[#f43f5e] transition-colors cursor-pointer shrink-0"
               aria-label="Abrir galería de fotos"
               title="Galería"
             >
@@ -824,12 +1028,12 @@ export function ChatView({
               type="button"
               onClick={onGeneratePhoto}
               disabled={generatingPhoto}
-              className="w-11 h-11 flex items-center justify-center rounded-full text-[#7e3a76] hover:bg-pink-50 hover:text-[#be185d] disabled:opacity-50 transition-colors cursor-pointer shrink-0"
+              className="w-11 h-11 flex items-center justify-center rounded-full text-[#fda4af] hover:bg-pink-50 hover:text-[#f43f5e] disabled:opacity-50 transition-colors cursor-pointer shrink-0"
               aria-label="Mandame una foto"
               title="Mandame una foto"
             >
               {generatingPhoto ? (
-                <Loader2 className="w-5 h-5 animate-spin text-[#f43f8e]" />
+                <Loader2 className="w-5 h-5 animate-spin text-[#e11d48]" />
               ) : (
                 <Wand2 className="w-5 h-5" />
               )}
@@ -840,14 +1044,34 @@ export function ChatView({
               type="button"
               onClick={onGenerateVideo}
               disabled={generatingVideo || Boolean(mediaJobLabel)}
-              className="w-11 h-11 flex items-center justify-center rounded-full text-[#7e3a76] hover:bg-pink-50 hover:text-[#be185d] disabled:opacity-50 transition-colors cursor-pointer shrink-0"
+              className="w-11 h-11 flex items-center justify-center rounded-full text-[#fda4af] hover:bg-pink-50 hover:text-[#f43f5e] disabled:opacity-50 transition-colors cursor-pointer shrink-0"
               aria-label="Grabame un video"
               title="Grabame un video"
             >
               {generatingVideo ? (
-                <Loader2 className="w-5 h-5 animate-spin text-[#f43f8e]" />
+                <Loader2 className="w-5 h-5 animate-spin text-[#e11d48]" />
               ) : (
                 <Video className="w-5 h-5" />
+              )}
+            </button>
+          )}
+          {mediaAvailable && (
+            <button
+              type="button"
+              onClick={() => void handleStartLive()}
+              disabled={liveStarting || Boolean(liveSession)}
+              className={`hidden sm:flex w-11 h-11 items-center justify-center rounded-full transition-colors cursor-pointer shrink-0 disabled:opacity-60 ${
+                liveSession
+                  ? 'bg-[#e11d48] text-white shadow-[0_0_18px_rgba(225,29,72,0.55)]'
+                  : 'text-[#fda4af] hover:bg-[#1f0c12] hover:text-[#fecdd3]'
+              }`}
+              aria-label="Transmitir en vivo"
+              title={liveSession ? 'En vivo' : 'Transmitir en vivo'}
+            >
+              {liveStarting ? (
+                <Loader2 className="w-5 h-5 animate-spin" />
+              ) : (
+                <Radio className="w-5 h-5" />
               )}
             </button>
           )}
@@ -865,7 +1089,7 @@ export function ChatView({
               className={`hidden md:flex w-11 h-11 items-center justify-center rounded-full transition-colors cursor-pointer shrink-0 ${
                 isSpeaking
                   ? 'candy-gradient text-white'
-                  : 'text-[#7e3a76] hover:bg-pink-50 hover:text-[#be185d]'
+                  : 'text-[#fda4af] hover:bg-pink-50 hover:text-[#f43f5e]'
               }`}
               aria-label={isSpeaking ? 'Pausar voz' : 'Escuchar último mensaje'}
               title={isSpeaking ? 'Pausar voz' : 'Escuchar último mensaje'}
@@ -882,7 +1106,7 @@ export function ChatView({
           <button
             type="button"
             onClick={() => setMenuOpen(true)}
-            className="w-11 h-11 -mr-1 flex items-center justify-center rounded-full text-[#7e3a76] hover:bg-pink-50 hover:text-[#be185d] transition-colors cursor-pointer shrink-0"
+            className="w-11 h-11 -mr-1 flex items-center justify-center rounded-full text-[#fda4af] hover:bg-pink-50 hover:text-[#f43f5e] transition-colors cursor-pointer shrink-0"
             aria-label="Abrir menú"
           >
             <Menu className="w-5 h-5" />
@@ -898,7 +1122,7 @@ export function ChatView({
               <div className="absolute inset-0 opacity-30 bg-[radial-gradient(circle_at_20%_20%,#fff_0%,transparent_45%)]" />
               <div className="absolute right-3 top-3 flex items-center gap-1.5">
                 {adultMode && (
-                  <span className="px-2 py-0.5 rounded-full bg-white/90 text-[#be185d] text-[10px] font-bold tracking-wide">
+                  <span className="px-2 py-0.5 rounded-full bg-white/90 text-[#f43f5e] text-[10px] font-bold tracking-wide">
                     +18 ADULTOS
                   </span>
                 )}
@@ -924,10 +1148,10 @@ export function ChatView({
                   />
                 </button>
                 <div className="min-w-0 flex-1 pb-0.5">
-                  <h2 className="font-display text-lg sm:text-xl font-extrabold text-[#2d1b33] truncate">
+                  <h2 className="font-display text-lg sm:text-xl font-extrabold text-[#f7e9ec] truncate">
                     {character.name}
                   </h2>
-                  <p className="text-[11px] sm:text-xs text-[#8a7891] truncate">
+                  <p className="text-[11px] sm:text-xs text-[#9d848b] truncate">
                     {character.tagline || 'Compañía cercana, charla libre'}
                   </p>
                 </div>
@@ -952,7 +1176,7 @@ export function ChatView({
                 </span>
               </div>
 
-              <p className="mt-2.5 text-xs leading-relaxed text-[#5c4a64] line-clamp-3">
+              <p className="mt-2.5 text-xs leading-relaxed text-[#d3bcc2] line-clamp-3">
                 {applyTavernMacros(
                   (character.description || character.scenario || character.tagline || 'Escribile para empezar una charla en personaje.').replace(/\{\{char\}\}/gi, character.name).replace(/\{\{user\}\}/gi, userPersona.name),
                   character.name,
@@ -980,9 +1204,9 @@ export function ChatView({
                     className="candy-btn candy-btn--soft min-h-[42px] !px-3.5 text-xs disabled:opacity-50"
                   >
                     {generatingPhoto ? (
-                      <Loader2 className="w-4 h-4 animate-spin text-[#f43f8e]" />
+                      <Loader2 className="w-4 h-4 animate-spin text-[#e11d48]" />
                     ) : (
-                      <Wand2 className="w-4 h-4 text-[#f43f8e]" />
+                      <Wand2 className="w-4 h-4 text-[#e11d48]" />
                     )}
                     <span>{generatingPhoto ? 'Generando…' : 'Pedir foto'}</span>
                   </button>
@@ -995,11 +1219,30 @@ export function ChatView({
                     className="candy-btn candy-btn--soft min-h-[42px] !px-3.5 text-xs disabled:opacity-50"
                   >
                     {generatingVideo ? (
-                      <Loader2 className="w-4 h-4 animate-spin text-[#a855f7]" />
+                      <Loader2 className="w-4 h-4 animate-spin text-[#f43f5e]" />
                     ) : (
-                      <Video className="w-4 h-4 text-[#a855f7]" />
+                      <Video className="w-4 h-4 text-[#f43f5e]" />
                     )}
                     <span>{generatingVideo ? 'Grabando…' : 'Pedir video'}</span>
+                  </button>
+                )}
+                {mediaAvailable && (
+                  <button
+                    type="button"
+                    onClick={() => void handleStartLive()}
+                    disabled={liveStarting || Boolean(liveSession)}
+                    className={`candy-btn min-h-[42px] !px-3.5 text-xs disabled:opacity-50 ${
+                      liveSession
+                        ? 'candy-btn--primary'
+                        : 'candy-btn--soft'
+                    }`}
+                  >
+                    {liveStarting ? (
+                      <Loader2 className="w-4 h-4 animate-spin text-[#f43f5e]" />
+                    ) : (
+                      <Radio className={`w-4 h-4 ${liveSession ? 'text-white' : 'text-[#f43f5e]'}`} />
+                    )}
+                    <span>{liveSession ? 'En vivo…' : liveStarting ? 'Conectando…' : 'En vivo'}</span>
                   </button>
                 )}
                 {heroVoiceText && (
@@ -1013,11 +1256,11 @@ export function ChatView({
                     className="candy-btn candy-btn--soft min-h-[42px] !px-3.5 text-xs disabled:opacity-50"
                   >
                     {audioState.loadingMessageId === heroVoiceKey ? (
-                      <Loader2 className="w-4 h-4 animate-spin text-[#a855f7]" />
+                      <Loader2 className="w-4 h-4 animate-spin text-[#f43f5e]" />
                     ) : audioState.activeMessageId === heroVoiceKey && isSpeaking ? (
-                      <Pause className="w-4 h-4 text-[#a855f7]" />
+                      <Pause className="w-4 h-4 text-[#f43f5e]" />
                     ) : (
-                      <Volume2 className="w-4 h-4 text-[#a855f7]" />
+                      <Volume2 className="w-4 h-4 text-[#f43f5e]" />
                     )}
                     <span>{isSpeaking && audioState.activeMessageId === heroVoiceKey ? 'Pausar voz' : 'Escuchar voz'}</span>
                   </button>
@@ -1028,7 +1271,7 @@ export function ChatView({
                     onClick={onOpenGallery}
                     className="candy-btn candy-btn--soft min-h-[42px] !px-3.5 text-xs"
                   >
-                    <Images className="w-4 h-4 text-[#be185d]" />
+                    <Images className="w-4 h-4 text-[#f43f5e]" />
                     <span>Galería</span>
                   </button>
                 )}
@@ -1036,14 +1279,106 @@ export function ChatView({
             </div>
           </section>
 
+          {(liveSession || liveStarting || liveError) && (
+            <section className="candy-card overflow-hidden candy-msg-in border border-[#7f1d1d]/70">
+              <div className="relative bg-black">
+                <div className="relative w-full max-w-[300px] mx-auto aspect-[9/16] overflow-hidden bg-black">
+                  {(['a', 'b'] as const).map((slotKey) => {
+                    const seg = liveSlots[slotKey];
+                    if (!seg) return null;
+                    const isFront = liveFront === slotKey;
+                    return (
+                      <video
+                        key={slotKey}
+                        src={seg.url}
+                        poster={seg.poster || undefined}
+                        autoPlay
+                        muted
+                        loop
+                        playsInline
+                        preload="auto"
+                        onCanPlay={() => handleLiveCanPlay(slotKey)}
+                        className="absolute inset-0 w-full h-full object-cover transition-opacity duration-500"
+                        style={{
+                          opacity: isFront ? 1 : liveCrossfade ? 1 : 0,
+                          zIndex: isFront ? 1 : liveCrossfade ? 2 : 0,
+                        }}
+                      />
+                    );
+                  })}
+                  {!liveSlots.a && !liveSlots.b && (
+                    <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-center px-5">
+                      {liveError ? (
+                        <>
+                          <Radio className="w-8 h-8 text-[#f43f5e]" />
+                          <p className="text-xs text-[#fda4af] leading-relaxed">{liveError}</p>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setLiveError(null);
+                              if (liveSession) void handleStopLive();
+                            }}
+                            className="mt-1 px-3 py-1.5 rounded-full border border-[#4a1f2b] text-[11px] font-semibold text-[#d3bcc2] cursor-pointer"
+                          >
+                            Cerrar
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <Loader2 className="w-7 h-7 animate-spin text-[#f43f5e]" />
+                          <p className="text-sm font-semibold text-[#f7e9ec]">
+                            Conectando con la GPU…
+                          </p>
+                          <p className="text-[11px] text-[#9d848b]">
+                            El primer segmento en vivo tarda ~1 minuto
+                          </p>
+                        </>
+                      )}
+                    </div>
+                  )}
+                  <div className="absolute top-2 left-2 z-10 flex items-center gap-1.5 px-2 py-1 rounded-full bg-black/70 border border-[#e11d48]/60 backdrop-blur">
+                    <span className="w-2 h-2 rounded-full bg-[#f43f5e] live-dot-pulse" />
+                    <span className="text-[10px] font-bold tracking-wider text-white">EN VIVO</span>
+                  </div>
+                  <div className="absolute top-2 right-2 z-10 px-2 py-1 rounded-full bg-black/70 text-[10px] font-mono-tabular text-white/90">
+                    {formatBroadcastClock(liveElapsed)}
+                  </div>
+                  {liveSession && (
+                    <button
+                      type="button"
+                      onClick={() => void handleStopLive()}
+                      className="absolute bottom-2 right-2 z-10 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#e11d48] hover:bg-[#be123c] text-white text-[11px] font-bold shadow-lg cursor-pointer"
+                    >
+                      <Square className="w-3 h-3" />
+                      Detener
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div className="px-4 py-2.5 flex items-center justify-between gap-2 text-[11px] text-[#9d848b]">
+                <span className="truncate">{character.name} transmitiendo en vivo</span>
+                <span>
+                  {liveError || liveStatus === 'error'
+                    ? 'Sin señal'
+                    : liveSlots.a || liveSlots.b
+                      ? 'Streaming GPU'
+                      : 'Preparando…'}
+                </span>
+              </div>
+              {liveError && (liveSlots.a || liveSlots.b) && (
+                <div className="px-4 pb-3 text-xs text-[#fda4af]">{liveError}</div>
+              )}
+            </section>
+          )}
+
           {chatEntries.map((entry) => {
             const isUser = entry.role === 'user';
             if (entry.photoPending) {
               return (
                 <div key={entry.id} className="candy-msg-in flex justify-start">
                   <div className="candy-bubble--assistant rounded-3xl px-4 py-3 max-w-[85%] sm:max-w-[75%]">
-                    <div className="flex items-center gap-2 text-[13px] text-[#7e3a76]">
-                      <Loader2 className="w-4 h-4 animate-spin text-[#f43f8e] shrink-0" />
+                    <div className="flex items-center gap-2 text-[13px] text-[#fda4af]">
+                      <Loader2 className="w-4 h-4 animate-spin text-[#e11d48] shrink-0" />
                       <span>{entry.text || 'Generando foto…'}</span>
                     </div>
                   </div>
@@ -1063,7 +1398,7 @@ export function ChatView({
                         className="w-full max-w-[260px] max-h-[360px] object-cover rounded-[20px] block bg-pink-50"
                       />
                       {entry.text && (
-                        <p className="px-3 pt-2 pb-2 text-[13px] leading-relaxed text-[#3b2742]">
+                        <p className="px-3 pt-2 pb-2 text-[13px] leading-relaxed text-[#ecd8dd]">
                           {entry.text}
                         </p>
                       )}
@@ -1072,7 +1407,7 @@ export function ChatView({
                       <button
                         type="button"
                         onClick={onOpenGallery}
-                        className="mt-1.5 ml-1 inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#a855f7] hover:text-[#be185d] cursor-pointer"
+                        className="mt-1.5 ml-1 inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#f43f5e] hover:text-[#f43f5e] cursor-pointer"
                       >
                         <Images className="w-3.5 h-3.5" />
                         Ver galería
@@ -1099,7 +1434,7 @@ export function ChatView({
                         className="w-full max-w-[240px] aspect-[9/16] object-cover rounded-[20px] block bg-black"
                       />
                       {entry.text && (
-                        <p className="px-3 pt-2 pb-2 text-[13px] leading-relaxed text-[#3b2742]">
+                        <p className="px-3 pt-2 pb-2 text-[13px] leading-relaxed text-[#ecd8dd]">
                           {entry.text}
                         </p>
                       )}
@@ -1127,11 +1462,11 @@ export function ChatView({
                     </p>
                   ) : (
                     <>
-                      <p className="text-[14px] leading-relaxed whitespace-pre-wrap break-words text-[#2d1b33]">
+                      <p className="text-[14px] leading-relaxed whitespace-pre-wrap break-words text-[#f7e9ec]">
                         {parseRoleplaySegments(entry.text).map((seg, segIdx) => {
                           if (seg.type === 'action') {
                             return (
-                              <em key={segIdx} className="italic text-[#8a7891]">
+                              <em key={segIdx} className="italic text-[#9d848b]">
                                 *{seg.text}*
                               </em>
                             );
@@ -1151,15 +1486,15 @@ export function ChatView({
             <div className="candy-msg-in flex justify-start">
               <div className="candy-bubble--assistant rounded-3xl px-4 py-3 flex items-center gap-1.5">
                 <span
-                  className="w-2 h-2 rounded-full bg-[#f43f8e] animate-typing-dot"
+                  className="w-2 h-2 rounded-full bg-[#e11d48] animate-typing-dot"
                   style={{ animationDelay: '0ms' }}
                 />
                 <span
-                  className="w-2 h-2 rounded-full bg-[#f43f8e] animate-typing-dot"
+                  className="w-2 h-2 rounded-full bg-[#e11d48] animate-typing-dot"
                   style={{ animationDelay: '180ms' }}
                 />
                 <span
-                  className="w-2 h-2 rounded-full bg-[#f43f8e] animate-typing-dot"
+                  className="w-2 h-2 rounded-full bg-[#e11d48] animate-typing-dot"
                   style={{ animationDelay: '360ms' }}
                 />
               </div>
@@ -1170,11 +1505,11 @@ export function ChatView({
       </div>
 
       {/* Composer fijo abajo */}
-      <div className="relative z-20 shrink-0 px-3 sm:px-6 pb-[max(0.65rem,env(safe-area-inset-bottom))] pt-1.5 bg-gradient-to-t from-[#fdf7fb] via-[#fdf7fb]/95 to-transparent">
+      <div className="relative z-20 shrink-0 px-3 sm:px-6 pb-[max(0.65rem,env(safe-area-inset-bottom))] pt-1.5 bg-gradient-to-t from-[#090607] via-[#090607]/95 to-transparent">
         <div className="mx-auto w-full max-w-2xl space-y-1.5">
           {mediaJobLabel && (
-            <div className="px-3 py-2 rounded-2xl bg-white/95 border border-pink-200 text-xs text-[#7e3a76] flex items-center gap-2 shadow-sm">
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#f43f8e] shrink-0" />
+            <div className="px-3 py-2 rounded-2xl bg-white/95 border border-pink-200 text-xs text-[#fda4af] flex items-center gap-2 shadow-sm">
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#e11d48] shrink-0" />
               <span className="min-w-0 flex-1 break-words">
                 {mediaJobLabel} · {mediaJobElapsed}s
               </span>
@@ -1182,7 +1517,7 @@ export function ChatView({
           )}
 
           {(micHint || chatError || audioState.error || audioState.warning || autodetectBanner) && (
-            <div className="px-3 py-2 rounded-2xl bg-white/95 border border-pink-200 text-xs text-[#7e3a76] flex items-center justify-between gap-2 shadow-sm">
+            <div className="px-3 py-2 rounded-2xl bg-white/95 border border-pink-200 text-xs text-[#fda4af] flex items-center justify-between gap-2 shadow-sm">
               <span className="min-w-0 flex-1 break-words whitespace-normal line-clamp-3">
                 {autodetectBanner || micHint || chatError || audioState.error || audioState.warning}
               </span>
@@ -1238,7 +1573,7 @@ export function ChatView({
                       onClearChatError?.();
                       onClearAudioError();
                     }}
-                    className="text-[#8a7891] hover:text-[#2d1b33] shrink-0 cursor-pointer"
+                    className="text-[#9d848b] hover:text-[#f7e9ec] shrink-0 cursor-pointer"
                   >
                     <X className="w-4 h-4" />
                   </button>
@@ -1252,7 +1587,7 @@ export function ChatView({
               <div className="flex-1 min-w-0 flex gap-2 overflow-x-auto no-scrollbar pb-0.5">
                 {suggestLoading && suggestions.length === 0 && (
                   <span className="inline-flex items-center gap-1.5 h-10 px-3.5 rounded-full candy-chip text-[12px]">
-                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#f43f8e]" />
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#e11d48]" />
                     Pensando respuestas…
                   </span>
                 )}
@@ -1269,7 +1604,7 @@ export function ChatView({
                     title="Tocar para completar el mensaje"
                   >
                     {item.kind === 'photo' && (
-                      <Images className="w-3.5 h-3.5 shrink-0 text-[#a855f7]" />
+                      <Images className="w-3.5 h-3.5 shrink-0 text-[#f43f5e]" />
                     )}
                     <span className="truncate">{item.text}</span>
                   </button>
@@ -1284,7 +1619,7 @@ export function ChatView({
                 title="Sugerir otras respuestas"
               >
                 {suggestLoading ? (
-                  <Loader2 className="w-4 h-4 animate-spin text-[#f43f8e]" />
+                  <Loader2 className="w-4 h-4 animate-spin text-[#e11d48]" />
                 ) : (
                   <RefreshCw className="w-4 h-4" />
                 )}
@@ -1294,7 +1629,7 @@ export function ChatView({
 
           {/* Input fijo con botón circular */}
           <div className="flex items-end gap-2">
-            <div className="flex-1 min-w-0 flex items-center gap-1 rounded-[26px] bg-white border border-[#f1e3f3] shadow-[0_6px_24px_rgba(190,110,180,0.14)] pl-4 pr-1.5 py-1.5">
+            <div className="flex-1 min-w-0 flex items-center gap-1 rounded-[26px] bg-white border border-[#2e1a21] shadow-[0_6px_24px_rgba(190,110,180,0.14)] pl-4 pr-1.5 py-1.5">
               <input
                 ref={inputRef}
                 type="text"
@@ -1313,7 +1648,7 @@ export function ChatView({
                   }
                 }}
                 placeholder={`Mensaje a ${character.name}...`}
-                className="flex-1 min-w-0 h-[42px] bg-transparent border-0 px-0 text-[15px] text-[#2d1b33] placeholder:text-[#b7a6bd] focus:outline-none"
+                className="flex-1 min-w-0 h-[42px] bg-transparent border-0 px-0 text-[15px] text-[#f7e9ec] placeholder:text-[#7d6a70] focus:outline-none"
               />
               <button
                 type="button"
@@ -1321,7 +1656,7 @@ export function ChatView({
                 className={`h-11 w-11 rounded-full flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
                   isListening
                     ? 'bg-red-500 text-white animate-pulse'
-                    : 'text-[#7e3a76] hover:bg-pink-50 hover:text-[#be185d]'
+                    : 'text-[#fda4af] hover:bg-pink-50 hover:text-[#f43f5e]'
                 }`}
                 aria-label={isListening ? 'Detener dictado' : 'Hablar por micrófono'}
                 title={isListening ? 'Detener dictado' : 'Dictar mensaje'}
@@ -1363,17 +1698,17 @@ export function ChatView({
       {/* Menú: bottom-sheet en móvil, panel lateral en desktop */}
       {menuOpen && (
         <div
-          className="absolute inset-0 z-50 bg-[#2d1b33]/35 backdrop-blur-sm flex items-end sm:items-stretch sm:justify-end"
+          className="absolute inset-0 z-50 bg-[#f7e9ec]/35 backdrop-blur-sm flex items-end sm:items-stretch sm:justify-end"
           onClick={() => {
             setMenuOpen(false);
             setEditingLast(false);
           }}
         >
           <div
-            className="candy-sheet w-full sm:w-[360px] max-h-[88dvh] sm:max-h-none sm:h-full rounded-t-[28px] sm:rounded-none sm:rounded-l-[28px] flex flex-col overflow-hidden text-[#2d1b33]"
+            className="candy-sheet w-full sm:w-[360px] max-h-[88dvh] sm:max-h-none sm:h-full rounded-t-[28px] sm:rounded-none sm:rounded-l-[28px] flex flex-col overflow-hidden text-[#f7e9ec]"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="h-[52px] px-4 flex items-center justify-between border-b border-[#f1e3f3] shrink-0">
+            <div className="h-[52px] px-4 flex items-center justify-between border-b border-[#2e1a21] shrink-0">
               <span className="font-display text-sm font-bold">Opciones</span>
               <button
                 type="button"
@@ -1381,7 +1716,7 @@ export function ChatView({
                   setMenuOpen(false);
                   setEditingLast(false);
                 }}
-                className="w-10 h-10 rounded-full flex items-center justify-center text-[#8a7891] hover:text-[#2d1b33] hover:bg-pink-50 cursor-pointer"
+                className="w-10 h-10 rounded-full flex items-center justify-center text-[#9d848b] hover:text-[#f7e9ec] hover:bg-pink-50 cursor-pointer"
                 aria-label="Cerrar menú"
               >
                 <X className="w-4 h-4" />
@@ -1390,7 +1725,7 @@ export function ChatView({
 
             <div className="flex-1 overflow-y-auto p-4 space-y-5">
               <div className="space-y-2">
-                <div className="text-[11px] uppercase tracking-wide text-[#a594ab] font-semibold">
+                <div className="text-[11px] uppercase tracking-wide text-[#8f7a81] font-semibold">
                   Escena y voz
                 </div>
                 <div className="grid grid-cols-2 gap-2">
@@ -1399,8 +1734,8 @@ export function ChatView({
                     onClick={() => onToggleAutoPlay()}
                     className={`flex items-center gap-2 px-3 py-2 text-xs font-medium rounded-2xl border cursor-pointer ${
                       ttsConfig.autoPlay
-                        ? 'border-pink-200 bg-[#fdf2fa] text-[#be185d]'
-                        : 'border-[#f1e3f3] bg-white text-[#5c4a64]'
+                        ? 'border-pink-200 bg-[#1b0d12] text-[#f43f5e]'
+                        : 'border-[#2e1a21] bg-white text-[#d3bcc2]'
                     }`}
                   >
                     {ttsConfig.autoPlay ? (
@@ -1417,9 +1752,9 @@ export function ChatView({
                       setMenuOpen(false);
                       openPortraitVisor();
                     }}
-                    className="min-h-[44px] flex items-center gap-2 px-3 py-2 text-xs font-medium rounded-2xl border border-[#f1e3f3] bg-white text-[#5c4a64] hover:border-pink-200 cursor-pointer"
+                    className="min-h-[44px] flex items-center gap-2 px-3 py-2 text-xs font-medium rounded-2xl border border-[#2e1a21] bg-white text-[#d3bcc2] hover:border-pink-200 cursor-pointer"
                   >
-                    <Maximize2 className="w-4 h-4 text-[#a855f7]" />
+                    <Maximize2 className="w-4 h-4 text-[#f43f5e]" />
                     <span>Ver foto</span>
                   </button>
 
@@ -1430,9 +1765,9 @@ export function ChatView({
                         setMenuOpen(false);
                         onOpenGallery();
                       }}
-                      className="min-h-[44px] flex items-center gap-2 px-3 py-2 text-xs font-medium rounded-2xl border border-[#f1e3f3] bg-white text-[#5c4a64] hover:border-pink-200 cursor-pointer"
+                      className="min-h-[44px] flex items-center gap-2 px-3 py-2 text-xs font-medium rounded-2xl border border-[#2e1a21] bg-white text-[#d3bcc2] hover:border-pink-200 cursor-pointer"
                     >
-                      <Images className="w-4 h-4 text-[#a855f7]" />
+                      <Images className="w-4 h-4 text-[#f43f5e]" />
                       <span>Galería</span>
                     </button>
                   )}
@@ -1444,9 +1779,9 @@ export function ChatView({
                       onContinue();
                     }}
                     disabled={isGenerating}
-                    className="min-h-[44px] flex items-center gap-2 px-3 py-2 text-xs font-medium rounded-2xl border border-[#f1e3f3] bg-white text-[#5c4a64] hover:border-pink-200 disabled:opacity-40 cursor-pointer"
+                    className="min-h-[44px] flex items-center gap-2 px-3 py-2 text-xs font-medium rounded-2xl border border-[#2e1a21] bg-white text-[#d3bcc2] hover:border-pink-200 disabled:opacity-40 cursor-pointer"
                   >
-                    <Sparkles className="w-4 h-4 text-[#a855f7]" />
+                    <Sparkles className="w-4 h-4 text-[#f43f5e]" />
                     <span>Continuar</span>
                   </button>
 
@@ -1459,7 +1794,7 @@ export function ChatView({
                       }
                     }}
                     disabled={!lastAssistantMsg || isGenerating}
-                    className="min-h-[44px] flex items-center gap-2 px-3 py-2 text-xs font-medium rounded-2xl border border-[#f1e3f3] bg-white text-[#5c4a64] hover:border-pink-200 disabled:opacity-40 cursor-pointer"
+                    className="min-h-[44px] flex items-center gap-2 px-3 py-2 text-xs font-medium rounded-2xl border border-[#2e1a21] bg-white text-[#d3bcc2] hover:border-pink-200 disabled:opacity-40 cursor-pointer"
                   >
                     <RotateCcw className="w-4 h-4" />
                     <span>Regenerar</span>
@@ -1468,7 +1803,7 @@ export function ChatView({
 
                 {mediaAvailable && (onGeneratePhoto || onGenerateVideo) && (
                   <div className="space-y-2 pt-1">
-                    <div className="text-[11px] uppercase tracking-wide text-[#a594ab] font-semibold">
+                    <div className="text-[11px] uppercase tracking-wide text-[#8f7a81] font-semibold">
                       Medios
                     </div>
 
@@ -1499,7 +1834,7 @@ export function ChatView({
                           onGenerateVideo();
                         }}
                         disabled={generatingVideo || Boolean(mediaJobLabel)}
-                        className="w-full min-h-[44px] flex items-center justify-center gap-2 px-3 py-2 text-sm font-semibold rounded-2xl border border-pink-200 bg-[#fdf2fa] text-[#be185d] hover:bg-pink-100 disabled:opacity-40 cursor-pointer"
+                        className="w-full min-h-[44px] flex items-center justify-center gap-2 px-3 py-2 text-sm font-semibold rounded-2xl border border-pink-200 bg-[#1b0d12] text-[#f43f5e] hover:bg-pink-100 disabled:opacity-40 cursor-pointer"
                       >
                         {generatingVideo ? (
                           <Loader2 className="w-4 h-4 animate-spin" />
@@ -1511,6 +1846,25 @@ export function ChatView({
                             ? `Grabando video... ${mediaJobElapsed}s`
                             : 'Grabame un video'}
                         </span>
+                      </button>
+                    )}
+
+                    {mediaAvailable && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          void handleStartLive();
+                        }}
+                        disabled={liveStarting || Boolean(liveSession)}
+                        className="w-full min-h-[44px] flex items-center justify-center gap-2 px-3 py-2 text-sm font-semibold rounded-2xl border border-[#7f1d1d] bg-[#1f0c12] text-[#fda4af] hover:bg-[#2a1018] disabled:opacity-40 cursor-pointer"
+                      >
+                        {liveStarting ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <Radio className="w-4 h-4" />
+                        )}
+                        <span>{liveSession ? 'Transmitiendo en vivo…' : 'Transmitir en vivo'}</span>
                       </button>
                     )}
                   </div>
@@ -1541,7 +1895,7 @@ export function ChatView({
                       <button
                         type="button"
                         onClick={onStopAudio}
-                        className="p-2.5 rounded-2xl border border-[#f1e3f3] bg-white hover:bg-pink-50 cursor-pointer"
+                        className="p-2.5 rounded-2xl border border-[#2e1a21] bg-white hover:bg-pink-50 cursor-pointer"
                         aria-label="Detener audio"
                       >
                         <Square className="w-4 h-4" />
@@ -1562,7 +1916,7 @@ export function ChatView({
                         );
                         setEditingLast(true);
                       }}
-                      className="flex-1 min-h-[44px] flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-2xl border border-[#f1e3f3] bg-white text-[#5c4a64] hover:border-pink-200 cursor-pointer"
+                      className="flex-1 min-h-[44px] flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-2xl border border-[#2e1a21] bg-white text-[#d3bcc2] hover:border-pink-200 cursor-pointer"
                     >
                       <Edit3 className="w-4 h-4" />
                       <span>Editar último</span>
@@ -1588,7 +1942,7 @@ export function ChatView({
                       value={editDraft}
                       onChange={(e) => setEditDraft(e.target.value)}
                       rows={3}
-                      className="w-full rounded-2xl bg-[#fdf8fc] border border-[#f1e3f3] px-3 py-2 text-xs text-[#2d1b33] focus:outline-none focus:border-pink-300"
+                      className="w-full rounded-2xl bg-[#120c0f] border border-[#2e1a21] px-3 py-2 text-xs text-[#f7e9ec] focus:outline-none focus:border-pink-300"
                     />
                     <div className="flex items-center gap-2">
                       <button
@@ -1605,7 +1959,7 @@ export function ChatView({
                       <button
                         type="button"
                         onClick={() => setEditingLast(false)}
-                        className="px-3 py-2 text-xs font-medium rounded-full bg-[#fdf2fa] text-[#5c4a64] cursor-pointer"
+                        className="px-3 py-2 text-xs font-medium rounded-full bg-[#1b0d12] text-[#d3bcc2] cursor-pointer"
                       >
                         Cancelar
                       </button>
@@ -1620,7 +1974,7 @@ export function ChatView({
                     onResetChat();
                   }}
                   disabled={isGenerating}
-                  className="w-full min-h-[44px] flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium rounded-2xl border border-[#f1e3f3] bg-white text-[#5c4a64] hover:border-pink-200 disabled:opacity-40 cursor-pointer"
+                  className="w-full min-h-[44px] flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium rounded-2xl border border-[#2e1a21] bg-white text-[#d3bcc2] hover:border-pink-200 disabled:opacity-40 cursor-pointer"
                 >
                   <RotateCcw className="w-4 h-4" />
                   <span>Reiniciar escena</span>
@@ -1644,7 +1998,7 @@ export function ChatView({
 
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
-                  <span className="text-[11px] uppercase tracking-wide text-[#a594ab] font-semibold">
+                  <span className="text-[11px] uppercase tracking-wide text-[#8f7a81] font-semibold">
                     Personajes
                   </span>
                   <button
@@ -1653,7 +2007,7 @@ export function ChatView({
                       setMenuOpen(false);
                       onCreateCharacter();
                     }}
-                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#f43f8e] hover:text-[#be185d] cursor-pointer"
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#e11d48] hover:text-[#f43f5e] cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     <span>Nuevo</span>
@@ -1672,16 +2026,16 @@ export function ChatView({
                         }}
                         className={`w-full flex items-center gap-2.5 p-2 rounded-2xl text-left transition-colors cursor-pointer ${
                           active
-                            ? 'bg-[#fdf2fa] border border-pink-200'
+                            ? 'bg-[#1b0d12] border border-pink-200'
                             : 'hover:bg-pink-50/60 border border-transparent'
                         }`}
                       >
                         <Avatar src={c.avatar} name={c.name} size="header" online />
                         <div className="min-w-0 flex-1">
-                          <div className="text-xs font-semibold text-[#2d1b33] truncate">
+                          <div className="text-xs font-semibold text-[#f7e9ec] truncate">
                             {c.name}
                           </div>
-                          <div className="text-[11px] text-[#8a7891] truncate">
+                          <div className="text-[11px] text-[#9d848b] truncate">
                             {c.tagline}
                           </div>
                         </div>
@@ -1691,16 +2045,16 @@ export function ChatView({
                 </div>
               </div>
 
-              <div className="space-y-1.5 pt-2 border-t border-[#f1e3f3]">
+              <div className="space-y-1.5 pt-2 border-t border-[#2e1a21]">
                 <button
                   type="button"
                   onClick={() => {
                     setMenuOpen(false);
                     onOpenConfigModal('profile');
                   }}
-                  className="w-full min-h-[44px] flex items-center gap-2.5 px-3 py-2 text-xs font-medium rounded-2xl hover:bg-pink-50 text-[#3b2742] cursor-pointer"
+                  className="w-full min-h-[44px] flex items-center gap-2.5 px-3 py-2 text-xs font-medium rounded-2xl hover:bg-pink-50 text-[#ecd8dd] cursor-pointer"
                 >
-                  <User className="w-4 h-4 text-[#a855f7]" />
+                  <User className="w-4 h-4 text-[#f43f5e]" />
                   <span>Tu perfil ({userPersona.name})</span>
                 </button>
                 {onAutodetectModel && (
@@ -1722,12 +2076,12 @@ export function ChatView({
                           );
                         });
                     }}
-                    className="w-full min-h-[44px] flex items-center gap-2.5 px-3 py-2 text-xs font-semibold rounded-2xl bg-[#fdf2fa] border border-pink-200 text-[#be185d] hover:bg-pink-100 disabled:opacity-50 cursor-pointer"
+                    className="w-full min-h-[44px] flex items-center gap-2.5 px-3 py-2 text-xs font-semibold rounded-2xl bg-[#1b0d12] border border-pink-200 text-[#f43f5e] hover:bg-pink-100 disabled:opacity-50 cursor-pointer"
                   >
                     {autodetectingModel ? (
                       <Loader2 className="w-4 h-4 animate-spin" />
                     ) : (
-                      <Sparkles className="w-4 h-4 text-[#a855f7]" />
+                      <Sparkles className="w-4 h-4 text-[#f43f5e]" />
                     )}
                     <span>
                       {autodetectingModel
@@ -1742,9 +2096,9 @@ export function ChatView({
                     setMenuOpen(false);
                     onOpenConfigModal('models');
                   }}
-                  className="w-full min-h-[44px] flex items-center gap-2.5 px-3 py-2 text-xs font-medium rounded-2xl hover:bg-pink-50 text-[#3b2742] cursor-pointer"
+                  className="w-full min-h-[44px] flex items-center gap-2.5 px-3 py-2 text-xs font-medium rounded-2xl hover:bg-pink-50 text-[#ecd8dd] cursor-pointer"
                 >
-                  <Settings className="w-4 h-4 text-[#a855f7]" />
+                  <Settings className="w-4 h-4 text-[#f43f5e]" />
                   <span>
                     Configurar (
                     {chatConfig.customModel || 'modelo'}
@@ -1757,9 +2111,9 @@ export function ChatView({
                     setMenuOpen(false);
                     onNavigateTab('characters');
                   }}
-                  className="w-full min-h-[44px] flex items-center gap-2.5 px-3 py-2 text-xs font-medium rounded-2xl hover:bg-pink-50 text-[#3b2742] cursor-pointer"
+                  className="w-full min-h-[44px] flex items-center gap-2.5 px-3 py-2 text-xs font-medium rounded-2xl hover:bg-pink-50 text-[#ecd8dd] cursor-pointer"
                 >
-                  <Users className="w-4 h-4 text-[#8a7891]" />
+                  <Users className="w-4 h-4 text-[#9d848b]" />
                   <span>Personajes y Voz</span>
                 </button>
                 <button
@@ -1768,9 +2122,9 @@ export function ChatView({
                     setMenuOpen(false);
                     onNavigateTab('worlds');
                   }}
-                  className="w-full min-h-[44px] flex items-center gap-2.5 px-3 py-2 text-xs font-medium rounded-2xl hover:bg-pink-50 text-[#3b2742] cursor-pointer"
+                  className="w-full min-h-[44px] flex items-center gap-2.5 px-3 py-2 text-xs font-medium rounded-2xl hover:bg-pink-50 text-[#ecd8dd] cursor-pointer"
                 >
-                  <Globe className="w-4 h-4 text-[#8a7891]" />
+                  <Globe className="w-4 h-4 text-[#9d848b]" />
                   <span>Mundos</span>
                 </button>
                 <button
@@ -1779,9 +2133,9 @@ export function ChatView({
                     setMenuOpen(false);
                     onOpenChatSettings();
                   }}
-                  className="w-full min-h-[44px] flex items-center gap-2.5 px-3 py-2 text-xs font-medium rounded-2xl hover:bg-pink-50 text-[#3b2742] cursor-pointer"
+                  className="w-full min-h-[44px] flex items-center gap-2.5 px-3 py-2 text-xs font-medium rounded-2xl hover:bg-pink-50 text-[#ecd8dd] cursor-pointer"
                 >
-                  <Sliders className="w-4 h-4 text-[#8a7891]" />
+                  <Sliders className="w-4 h-4 text-[#9d848b]" />
                   <span>Motores y Backup</span>
                 </button>
               </div>
