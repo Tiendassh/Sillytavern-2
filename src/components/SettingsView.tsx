@@ -297,15 +297,6 @@ export function SettingsView({
     }
   };
 
-  const handleUseGeminiIntegrado = () => {
-    onChangeChatConfig({
-      provider: 'gemini',
-      geminiModel: chatConfig.geminiModel || 'gemini-4-hydrogen',
-    });
-    setModelDetectError(null);
-    setChatTestResult(null);
-  };
-
   const handleUseLocalOllama = () => {
     const localUrl = 'http://127.0.0.1:11434';
     const currentLooksRemote =
@@ -360,22 +351,20 @@ export function SettingsView({
     }
   };
 
-  const usingGemini = chatConfig.provider === 'gemini';
-  const usingOpenRouter = !usingGemini && isOpenRouterEndpoint(chatConfig.customBaseUrl);
+  const usingOpenRouter = isOpenRouterEndpoint(chatConfig.customBaseUrl);
 
   const handleTestChatConnection = async () => {
     setTestingChat(true);
     setChatTestResult(null);
     try {
       const customBaseUrl = normalizeChatBaseUrl(chatConfig.customBaseUrl);
-      const modelName = usingGemini
-        ? chatConfig.geminiModel || 'gemini-4-hydrogen'
-        : chatConfig.customModel.trim() ||
-          (isOpenRouterEndpoint(customBaseUrl)
-            ? DEFAULT_OPENROUTER_MODEL
-            : serverInfo?.envCustomChatModel || 'qwen-uncensored');
+      const modelName =
+        chatConfig.customModel.trim() ||
+        (isOpenRouterEndpoint(customBaseUrl)
+          ? DEFAULT_OPENROUTER_MODEL
+          : serverInfo?.envCustomChatModel || 'qwen-uncensored');
 
-      if (!usingGemini && !isOpenRouterEndpoint(customBaseUrl)) {
+      if (!isOpenRouterEndpoint(customBaseUrl)) {
         void handleValidateOllamaModel(customBaseUrl, modelName);
       }
 
@@ -383,7 +372,7 @@ export function SettingsView({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          provider: chatConfig.provider,
+          provider: 'custom',
           model: modelName,
           customBaseUrl,
           allowFallback: false,
@@ -444,20 +433,16 @@ export function SettingsView({
   );
 
   const matchedChatPreset = motorPresets.chatPresets.find((p) => {
-    if (p.provider !== chatConfig.provider) return false;
-    if (p.provider === 'gemini') {
-      return (p.geminiModel || 'gemini-4-hydrogen') === (chatConfig.geminiModel || 'gemini-4-hydrogen');
-    }
+    if (p.provider !== 'custom') return false;
     return (
       normalizeChatBaseUrl(p.customBaseUrl || '') === normalizeChatBaseUrl(chatConfig.customBaseUrl || '') &&
       (p.customModel || '').trim() === (chatConfig.customModel || '').trim()
     );
   });
 
-  // El selector se limita a lo que puede funcionar en esta VPS: Ollama local,
-  // OpenRouter y (solo con key) Gemini. Se ocultan tuneles muertos y duplicados.
+  // El selector se limita a lo que puede funcionar en esta VPS: Ollama local
+  // y OpenRouter. Se ocultan tuneles muertos y duplicados.
   const isSelectableChatPreset = (p: SavedChatMotorPreset): boolean => {
-    if (p.provider === 'gemini') return Boolean(serverInfo?.hasGeminiKey);
     const host = (p.customBaseUrl || '').toLowerCase();
     if (host.includes('trycloudflare.com') || host.includes('ngrok')) return false;
     if (host.includes('127.0.0.1:11434') || host.includes('localhost:11434')) return true;
@@ -508,14 +493,11 @@ export function SettingsView({
     if (!onChangeMotorPresets) return;
     const label =
       newChatPresetLabel.trim() ||
-      (chatConfig.provider === 'gemini'
-        ? `Gemini · ${chatConfig.geminiModel}`
-        : `${chatConfig.customModel || 'Ollama'} (${normalizeChatBaseUrl(chatConfig.customBaseUrl)})`);
+      `${chatConfig.customModel || 'Ollama'} (${normalizeChatBaseUrl(chatConfig.customBaseUrl)})`;
     const created: SavedChatMotorPreset = {
       id: `chat-custom-${Date.now().toString(36)}`,
       label,
-      provider: chatConfig.provider,
-      geminiModel: chatConfig.geminiModel,
+      provider: 'custom',
       customBaseUrl: normalizeChatBaseUrl(chatConfig.customBaseUrl),
       customModel: chatConfig.customModel.trim(),
       openrouterPreset: chatConfig.openrouterPreset,
@@ -532,9 +514,7 @@ export function SettingsView({
     const cleanUrl = imageConfig.endpointUrl.trim().replace(/\/+$/, '');
     const label =
       newImagePresetLabel.trim() ||
-      (imageConfig.source === 'gemini'
-        ? 'Gemini Imagen'
-        : `Retrato ${imageConfig.width}×${imageConfig.height}`);
+      `Retrato ${imageConfig.width}×${imageConfig.height}`;
     const created: SavedImageMotorPreset = {
       id: `img-custom-${Date.now().toString(36)}`,
       label,
@@ -634,25 +614,21 @@ export function SettingsView({
           </p>
         </div>
 
-        {/* Chat Model Configuration (Gemini Integrado, Ollama / Google Colab u OpenRouter) */}
+        {/* Chat Model Configuration (Ollama local, Colab u OpenRouter) */}
         <section className="rounded-xl border border-slate-800 bg-[#131922] p-4 sm:p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
               <Cpu className="w-4 h-4 text-violet-300" />
               <span>
-                {usingGemini
-                  ? 'Modelo de Chat · Gemini Integrado'
-                  : usingOpenRouter
-                    ? 'Modelo de Chat · OpenRouter'
-                    : 'Modelo de Chat · Ollama / Google Colab'}
+                {usingOpenRouter
+                  ? 'Modelo de Chat · OpenRouter'
+                  : 'Modelo de Chat · Ollama / Local / Colab'}
               </span>
             </div>
             <span className="text-xs font-mono-tabular text-emerald-300">
-              {usingGemini
-                ? chatConfig.geminiModel
-                : usingOpenRouter
-                  ? OPENROUTER_API_BASE_URL
-                  : normalizeChatBaseUrl(chatConfig.customBaseUrl)}
+              {usingOpenRouter
+                ? OPENROUTER_API_BASE_URL
+                : normalizeChatBaseUrl(chatConfig.customBaseUrl)}
             </span>
           </div>
 
@@ -669,8 +645,7 @@ export function SettingsView({
                   );
                   if (!found) return;
                   onChangeChatConfig({
-                    provider: found.provider,
-                    ...(found.geminiModel ? { geminiModel: found.geminiModel } : {}),
+                    provider: 'custom',
                     ...(found.customBaseUrl !== undefined
                       ? { customBaseUrl: found.customBaseUrl }
                       : {}),
@@ -755,7 +730,7 @@ export function SettingsView({
                 type="button"
                 onClick={handleUseLocalOllama}
                 className={`px-3 py-1.5 text-xs font-semibold rounded-md border cursor-pointer ${
-                  !usingGemini && !usingOpenRouter
+                  !usingOpenRouter
                     ? 'bg-violet-400 text-slate-950 border-violet-300'
                     : 'bg-slate-800/80 border-slate-700 text-slate-200 hover:border-slate-500'
                 }`}
@@ -772,17 +747,6 @@ export function SettingsView({
                 }`}
               >
                 Usar OpenRouter ({DEFAULT_OPENROUTER_MODEL})
-              </button>
-              <button
-                type="button"
-                onClick={handleUseGeminiIntegrado}
-                className={`px-3 py-1.5 text-xs font-semibold rounded-md border cursor-pointer ${
-                  usingGemini
-                    ? 'bg-emerald-500 text-slate-950 border-emerald-400'
-                    : 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/25'
-                }`}
-              >
-                Usar Gemini Integrado
               </button>
               <button
                 type="button"
@@ -884,34 +848,21 @@ export function SettingsView({
                 {autodetectResult.working.length > 0 && (
                   <div className="flex flex-wrap gap-2">
                     {autodetectResult.working.map((w) => {
-                      const isGeminiProbe = w.provider === 'gemini' || w.providerLabel === 'Gemini' || w.baseUrl === 'gemini';
-                      const active = isGeminiProbe
-                        ? chatConfig.provider === 'gemini' && chatConfig.geminiModel === w.model
-                        : chatConfig.provider === 'custom' &&
-                          chatConfig.customModel === w.model &&
-                          normalizeChatBaseUrl(chatConfig.customBaseUrl) ===
-                            normalizeChatBaseUrl(w.baseUrl);
+                      const active =
+                        chatConfig.provider === 'custom' &&
+                        chatConfig.customModel === w.model &&
+                        normalizeChatBaseUrl(chatConfig.customBaseUrl) ===
+                          normalizeChatBaseUrl(w.baseUrl);
                       return (
                         <button
                           key={`${w.baseUrl}::${w.model}`}
                           type="button"
                           onClick={() => {
-                            if (isGeminiProbe) {
-                              onChangeChatConfig({
-                                provider: 'gemini',
-                                geminiModel:
-                                  w.model === 'gemini-3.1-flash-lite' ||
-                                  w.model === 'gemini-3.5-flash-lite'
-                                    ? w.model
-                                    : 'gemini-4-hydrogen',
-                              });
-                            } else {
-                              onChangeChatConfig({
-                                provider: 'custom',
-                                customBaseUrl: normalizeChatBaseUrl(w.baseUrl),
-                                customModel: w.model,
-                              });
-                            }
+                            onChangeChatConfig({
+                              provider: 'custom',
+                              customBaseUrl: normalizeChatBaseUrl(w.baseUrl),
+                              customModel: w.model,
+                            });
                           }}
                           className={`px-2.5 py-1 text-xs font-mono-tabular rounded border cursor-pointer ${
                             active
@@ -935,45 +886,6 @@ export function SettingsView({
                     ))}
                   </div>
                 )}
-              </div>
-            )}
-
-            {usingGemini && (
-              <div className="space-y-3 rounded-lg border border-slate-800 bg-[#0d1117]/70 p-3.5">
-                <p
-                  className={`text-xs rounded-lg px-3 py-2 border ${
-                    serverInfo?.hasGeminiKey
-                      ? 'text-emerald-200 bg-emerald-950/30 border-emerald-700/60'
-                      : 'text-violet-200 bg-violet-950/30 border-violet-800/50'
-                  }`}
-                >
-                  {serverInfo?.hasGeminiKey
-                    ? 'Proveedor activo: Gemini Integrado. Podés cambiar a Ollama / Llama o Colab en cualquier momento usando el selector o los botones de arriba.'
-                    : 'Falta GEMINI_API_KEY en el servidor.'}
-                </p>
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                    Modelo de Gemini Integrado
-                  </label>
-                  <select
-                    value={chatConfig.geminiModel || 'gemini-4-hydrogen'}
-                    onChange={(e) =>
-                      onChangeChatConfig({
-                        provider: 'gemini',
-                        geminiModel:
-                          e.target.value === 'gemini-3.1-flash-lite' ||
-                          e.target.value === 'gemini-3.5-flash-lite'
-                            ? e.target.value
-                            : 'gemini-4-hydrogen',
-                      })
-                    }
-                    className="w-full min-h-[44px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
-                  >
-                    <option value="gemini-4-hydrogen">gemini-4-hydrogen</option>
-                    <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite</option>
-                    <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite</option>
-                  </select>
-                </div>
               </div>
             )}
 
@@ -1157,11 +1069,9 @@ export function SettingsView({
                   <span>
                     {testingChat
                       ? 'Probando...'
-                      : usingGemini
-                        ? 'Probar conexión con Gemini'
-                        : usingOpenRouter
-                          ? 'Probar conexión con OpenRouter'
-                          : 'Validar /api/tags y Probar conexión'}
+                      : usingOpenRouter
+                        ? 'Probar conexión con OpenRouter'
+                        : 'Validar /api/tags y Probar conexión'}
                   </span>
                 </button>
               </div>
@@ -1229,14 +1139,6 @@ export function SettingsView({
           </div>
 
           <div className="pt-3 border-t border-slate-800 flex flex-wrap gap-6 text-xs text-slate-300 font-mono-tabular">
-            <div className="flex items-center gap-2">
-              <CheckCircle2
-                className={`w-3.5 h-3.5 ${
-                  serverInfo?.hasGeminiKey ? 'text-emerald-400' : 'text-slate-500'
-                }`}
-              />
-              <span>GEMINI_API_KEY</span>
-            </div>
             <div className="flex items-center gap-2">
               <span
                 className={`status-dot ${
@@ -1306,7 +1208,7 @@ export function SettingsView({
           </div>
         </section>
 
-        {/* Image Generation (Gemini / OpenRouter) */}
+        {/* Image Generation (Colab / Local) */}
         <section className="rounded-xl border border-slate-800 bg-[#131922] p-4 sm:p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
@@ -1538,6 +1440,21 @@ export function SettingsView({
               Al elegir un perfil se aplican su system prompt, su nota posterior al historial y su
               estilo visual para foto y video. Después podés editar los textos a mano.
             </p>
+            <label className="mt-3 flex items-start gap-2.5 rounded-lg border border-pink-200 bg-[#fdf2fa] px-3 py-2.5 text-xs text-[#5c4a64] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={chatConfig.adultMode === true}
+                onChange={(e) =>
+                  onChangeChatConfig({ adultMode: e.target.checked })
+                }
+                className="accent-pink-500 w-4 h-4 mt-0.5"
+              />
+              <span>
+                <strong className="text-[#be185d]">Modo adulto +18</strong>: inyecta una directiva explícita
+                para personajes adultos, sin moralizar ni romper personaje, y evita censura en los prompts de
+                imagen y video. Respeta los system prompts del personaje y del usuario.
+              </span>
+            </label>
             {promptProfiles === null && (
               <p className="mt-1.5 text-[11px] text-amber-300">
                 No pude leer los perfiles del servidor (¿falta data/prompt-profiles.json?).
@@ -1691,11 +1608,11 @@ export function SettingsView({
 
           </div>
         </section>
-        {/* Motor de voz (Render / Piper local / Gemini) */}
+        {/* Motor de voz (Piper / XTTS local / Colab / Custom) */}
         <section className="rounded-xl border border-slate-800 bg-[#131922] p-4 sm:p-6 space-y-4">
           <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
             <Volume2 className="w-4 h-4 text-violet-300" />
-            <span>Motor de Voz · Render / Piper local / Gemini</span>
+            <span>Motor de Voz · Piper / XTTS local / Colab / Custom</span>
           </div>
 
           <div className="rounded-lg border border-slate-800 bg-[#0d1117]/80 p-3 space-y-2.5">
@@ -1807,15 +1724,16 @@ export function SettingsView({
                     engineMode: e.target.value as
                       | 'chatterbox'
                       | 'elevenlabs'
-                      | 'gemini'
                       | 'custom',
                   })
                 }
                 className="w-full min-h-[44px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
               >
                 <option value="chatterbox">
-                  Voz local · Piper (esta VPS, sin cuota)
+                  Voz local · Piper / XTTS (esta VPS, sin cuota)
                 </option>
+                <option value="elevenlabs">ElevenLabs (voz clonada)</option>
+                <option value="custom">Endpoint TTS custom</option>
               </select>
             </div>
 
@@ -1920,7 +1838,7 @@ export function SettingsView({
                     ))}
                   </optgroup>
                 )}
-                <optgroup label="Voces integradas (Gemini / Render)">
+                <optgroup label="Voces Piper locales">
                   {PRESET_VOICES.map((v) => (
                     <option key={v.id} value={v.id}>
                       {v.label}
@@ -1930,20 +1848,6 @@ export function SettingsView({
               </select>
             </div>
           </div>
-
-          <label className="flex items-center gap-2.5 text-xs text-slate-300 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={ttsConfig.fallbackToGemini}
-              onChange={(e) =>
-                onChangeTtsConfig({ fallbackToGemini: e.target.checked })
-              }
-              className="accent-violet-400 w-4 h-4"
-            />
-            <span>
-              Si el servidor de voz no está encendido o falta su URL, usar automáticamente la voz integrada de Gemini como respaldo.
-            </span>
-          </label>
 
           {/* Live Voice Test */}
           <div className="pt-4 border-t border-slate-800 space-y-3">

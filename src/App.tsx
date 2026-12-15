@@ -98,6 +98,27 @@ function normalizeMediaProvider(value: unknown): ChatModelConfig['mediaProvider'
   return value === 'legacy' || value === 'local-slideshow' ? value : 'local';
 }
 
+async function avatarToDataUrl(avatar?: string): Promise<string | undefined> {
+  const raw = (avatar || '').trim();
+  if (!raw) return undefined;
+  if (raw.startsWith('data:image/')) return raw;
+  try {
+    const res = await fetch(raw);
+    if (!res.ok) return /^https?:\/\//i.test(raw) ? raw : undefined;
+    const blob = await res.blob();
+    if (!blob.type.startsWith('image/')) return /^https?:\/\//i.test(raw) ? raw : undefined;
+    return await new Promise<string | undefined>((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () =>
+        resolve(typeof reader.result === 'string' ? reader.result : undefined);
+      reader.onerror = () => resolve(undefined);
+      reader.readAsDataURL(blob);
+    });
+  } catch {
+    return /^https?:\/\//i.test(raw) ? raw : undefined;
+  }
+}
+
 function readStored<T>(key: string, fallback: T): T {
   try {
     const raw = localStorage.getItem(key);
@@ -159,16 +180,10 @@ export default function App() {
   const [chatConfig, setChatConfig] = useState<ChatModelConfig>(() => {
     const stored = readStored(STORAGE_KEYS.chatConfig, DEFAULT_CHAT_CONFIG);
     const cleanBase = normalizeChatBaseUrl(stored.customBaseUrl || '');
-    const provider = stored.provider === 'gemini' ? 'gemini' : 'custom';
     return {
       ...DEFAULT_CHAT_CONFIG,
       ...stored,
-      provider,
-      geminiModel:
-        stored.geminiModel === 'gemini-3.1-flash-lite' ||
-        stored.geminiModel === 'gemini-3.5-flash-lite'
-          ? stored.geminiModel
-          : 'gemini-4-hydrogen',
+      provider: 'custom',
       customBaseUrl: cleanBase || 'http://127.0.0.1:11434',
       customModel: (stored.customModel || '').trim() || 'llama3.2:3b',
       photoRandomChance:
@@ -183,6 +198,7 @@ export default function App() {
           : 'image',
       mediaProvider: normalizeMediaProvider(stored.mediaProvider),
       videoEndpointUrl: (stored.videoEndpointUrl || '').trim(),
+      adultMode: stored.adultMode === true,
     };
   });
   const [imageConfig, setImageConfig] = useState<ImageGenConfig>(() => ({
@@ -494,16 +510,8 @@ export default function App() {
           }
 
           const resolveHydratedProvider = (
-            savedProvider?: string
-          ): 'gemini' | 'custom' => {
-            if (savedProvider === 'gemini' && configData?.hasGeminiKey) {
-              return 'gemini';
-            }
-            if (savedProvider === 'custom') {
-              return 'custom';
-            }
-            return 'custom';
-          };
+            _savedProvider?: string
+          ): 'custom' => 'custom';
 
           if (hydratedStudio && configData?.studioConfig) {
             const activeParams = hydratedStudio.models[hydratedStudio.active_model];
@@ -765,7 +773,6 @@ export default function App() {
         ? {
             ...chatConfig,
             provider: chatPreset.provider,
-            ...(chatPreset.geminiModel ? { geminiModel: chatPreset.geminiModel } : {}),
             ...(chatPreset.customBaseUrl !== undefined
               ? { customBaseUrl: chatPreset.customBaseUrl }
               : {}),
@@ -975,18 +982,15 @@ export default function App() {
         [...historyForPrompt].reverse().find((m) => m.role === 'user')?.swipeIndex ?? 0
       ] ?? '';
 
-    const isGeminiProvider = effectiveChat.provider === 'gemini';
     const customBaseUrl = normalizeChatBaseUrl(effectiveChat.customBaseUrl);
     const isOR = isOpenRouterEndpoint(customBaseUrl);
     const rawChatModel = effectiveChat.customModel.trim();
     const rawStudioModel = studioConfig.active_model.trim();
-    const modelName = isGeminiProvider
-      ? effectiveChat.geminiModel || 'gemini-4-hydrogen'
-      : isOR
-        ? rawChatModel && rawChatModel !== 'qwen-uncensored'
-          ? rawChatModel
-          : DEFAULT_OPENROUTER_MODEL
-        : rawChatModel || rawStudioModel || 'qwen-uncensored';
+    const modelName = isOR
+      ? rawChatModel && rawChatModel !== 'qwen-uncensored'
+        ? rawChatModel
+        : DEFAULT_OPENROUTER_MODEL
+      : rawChatModel || rawStudioModel || 'qwen-uncensored';
     const modelParams =
       studioConfig.models[modelName] ?? studioConfig.models[rawStudioModel];
     const charPrompt = studioConfig.prompts[char.id];
@@ -1004,10 +1008,11 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
         body: JSON.stringify({
-          provider: effectiveChat.provider,
+          provider: 'custom',
           model: modelName,
           customBaseUrl,
-          allowFallback: effectiveChat.provider === 'gemini',
+          allowFallback: false,
+          adultMode: effectiveChat.adultMode === true,
           openrouterPreset: effectiveChat.openrouterPreset,
           temperature: modelParams?.temperature ?? effectiveChat.temperature,
           maxTokens: modelParams?.max_tokens ?? effectiveChat.maxTokens,
@@ -1020,10 +1025,10 @@ export default function App() {
           seed: modelParams?.seed,
           stop: resolvedStops.length > 0 ? resolvedStops : undefined,
           globalSystemPrompt:
-            charPrompt?.system_prompt ?? chatConfig.globalSystemPrompt,
+            charPrompt?.system_prompt ?? effectiveChat.globalSystemPrompt,
           postHistoryNote:
             charPrompt?.post_history_instructions ??
-            chatConfig.postHistoryNote ??
+            effectiveChat.postHistoryNote ??
             CAMI_POST_HISTORY_NOTE,
           continueMode: Boolean(continueMode),
           character: {
@@ -1201,21 +1206,26 @@ export default function App() {
           const autoProfile = promptProfiles?.profiles?.find(
             (profile) => profile.id === effectiveChat.promptProfile
           );
-          void apiFetch(
-            autoLegacy ? '/api/photos/generate' : '/api/image/generate',
-            {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              character: char,
-              sceneState: nextScene,
-              trigger: mediaTrigger,
-              imageConfig: effectiveImage,
-              mediaProvider: autoLegacy ? 'legacy' : 'local',
-              promptProfile: effectiveChat.promptProfile,
-              mediaStyle: autoProfile?.mediaStyle,
-            }),
-          }
+          void avatarToDataUrl(char.avatar).then((avatarDataUrl) =>
+            apiFetch(
+              autoLegacy ? '/api/photos/generate' : '/api/image/generate',
+              {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  character: char,
+                  sceneState: nextScene,
+                  trigger: mediaTrigger,
+                  imageConfig: effectiveImage,
+                  mediaProvider: autoLegacy ? 'legacy' : 'local',
+                  promptProfile: effectiveChat.promptProfile,
+                  mediaStyle: autoProfile?.mediaStyle,
+                  adultMode: effectiveChat.adultMode === true,
+                  image: avatarDataUrl,
+                  strength: 0.45,
+                }),
+              }
+            )
           )
             .then((res) => (res.ok ? res.json() : null))
             .then(
@@ -1245,18 +1255,24 @@ export default function App() {
         }
 
         if (wantsVideo) {
-          void apiFetch('/api/video/generate', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              character: char,
-              sceneState: nextScene,
-              trigger: mediaTrigger,
-              mediaProvider: effectiveChat.mediaProvider === 'legacy' ? 'legacy' : 'colab',
-              videoEndpointUrl: effectiveChat.videoEndpointUrl || '',
-              imageConfig: effectiveImage,
-            }),
-          })
+          void avatarToDataUrl(char.avatar).then((avatarDataUrl) =>
+            apiFetch('/api/video/generate', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                character: char,
+                sceneState: nextScene,
+                trigger: mediaTrigger,
+                mediaProvider: effectiveChat.mediaProvider === 'legacy' ? 'legacy' : 'colab',
+                videoEndpointUrl: effectiveChat.videoEndpointUrl || '',
+                imageConfig: effectiveImage,
+                promptProfile: effectiveChat.promptProfile,
+                adultMode: effectiveChat.adultMode === true,
+                image: avatarDataUrl,
+                strength: 0.45,
+              }),
+            })
+          )
             .then((res) => (res.ok ? res.json() : null))
             .then(
               (data: { ok?: boolean; video?: ChatMessage['video'] } | null) => {
@@ -1343,6 +1359,7 @@ export default function App() {
       };
 
       try {
+        const avatarDataUrl = await avatarToDataUrl(char.avatar);
         const res = await apiFetch("/api/galeria/generate", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -1352,6 +1369,9 @@ export default function App() {
             sceneState: currentScene,
             mensajeUsuario: text,
             etiqueta: parsed.etiqueta,
+            adultMode: chatConfig.adultMode === true,
+            image: avatarDataUrl,
+            strength: 0.45,
           }),
         });
         const start = (await res.json().catch(() => ({}))) as {
@@ -1454,6 +1474,7 @@ export default function App() {
       };
 
       try {
+        const avatarDataUrl = await avatarToDataUrl(char.avatar);
         const res = await apiFetch("/api/video/generate", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -1465,6 +1486,9 @@ export default function App() {
             mensajeUsuario: text,
             mensajeId: placeholderId,
             mediaProvider: "colab",
+            adultMode: chatConfig.adultMode === true,
+            image: avatarDataUrl,
+            strength: 0.45,
           }),
         });
         const start = (await res.json().catch(() => ({}))) as {
@@ -1473,7 +1497,37 @@ export default function App() {
           error?: string;
           mensajeAmable?: string;
           statusUrl?: string;
+          video?: {
+            url?: string;
+            media_id?: string;
+            caption?: string;
+            poster?: string;
+            mime?: string;
+          };
         };
+        if (res.ok && start.video?.url) {
+          const caption = start.video.caption || "Recién grabado para vos.";
+          replacePending({
+            id: `msg-video-${Date.now().toString(36)}`,
+            role: "assistant",
+            type: "video",
+            video: {
+              media_id: start.video.media_id || `video-${Date.now()}`,
+              url: start.video.url,
+              caption,
+              poster: start.video.poster || undefined,
+              tags: ["galeria", "local", parsed.etiqueta],
+              trigger: "explicit",
+              mime: start.video.mime || "video/mp4",
+              motor: "local-slideshow",
+            },
+            swipes: [caption],
+            swipeIndex: 0,
+            timestamp: Date.now(),
+          });
+          setGalleryRefresh((n) => n + 1);
+          return;
+        }
         if (res.status === 503) {
           replacePending({
             id: `msg-video-unavailable-${Date.now().toString(36)}`,
@@ -1583,6 +1637,7 @@ export default function App() {
         const activeProfile = promptProfiles?.profiles?.find(
           (profile) => profile.id === chatConfig.promptProfile
         );
+        const avatarDataUrl = await avatarToDataUrl(char.avatar);
         const res = await apiFetch(
           useLegacy ? '/api/photos/generate' : '/api/image/generate',
           {
@@ -1598,6 +1653,9 @@ export default function App() {
               mediaProvider: useLegacy ? 'legacy' : 'local',
               promptProfile: chatConfig.promptProfile,
               mediaStyle: activeProfile?.mediaStyle,
+              adultMode: chatConfig.adultMode === true,
+              image: avatarDataUrl,
+              strength: mode === 'portrait' ? 0.38 : 0.45,
               aspectRatio: mode === 'portrait' ? '1:1' : '3:4',
             }),
           }
@@ -1704,13 +1762,14 @@ export default function App() {
       const profile = promptProfiles?.profiles?.find((item) => item.id === profileId);
       setChatConfig((prev) => {
         if (!profile) {
-          return { ...prev, promptProfile: '' };
+          return { ...prev, promptProfile: '', adultMode: false };
         }
         return {
           ...prev,
           promptProfile: profile.id,
           globalSystemPrompt: profile.systemPrompt,
           postHistoryNote: profile.postHistoryNote,
+          adultMode: /adult|explicit|sin.?censura/i.test(profile.id) ? true : prev.adultMode,
         };
       });
       if (profile?.mediaStyle) {
@@ -1822,6 +1881,7 @@ export default function App() {
       setGeneratingVideo(true);
       setChatError(null);
       try {
+        const avatarDataUrl = await avatarToDataUrl(char.avatar);
         const res = await apiFetch('/api/video/generate', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -1834,6 +1894,9 @@ export default function App() {
             mediaStyle: activeProfile?.mediaStyle,
             imageConfig: effectiveImage,
             videoEndpointUrl: chatConfig.videoEndpointUrl || '',
+            adultMode: chatConfig.adultMode === true,
+            image: avatarDataUrl,
+            strength: 0.45,
             duration: 5,
             resolution: '720p',
             aspectRatio: '9:16',
@@ -1844,7 +1907,7 @@ export default function App() {
               ok?: boolean;
               error?: string;
               jobId?: string;
-              video?: { url?: string; media_id?: string; caption?: string; mime?: string };
+              video?: { url?: string; media_id?: string; caption?: string; mime?: string; poster?: string };
             }
           | null;
         if (!res.ok || !data?.ok) {
@@ -1857,7 +1920,9 @@ export default function App() {
             mediaId: data.video.media_id || `video-${Date.now()}`,
             caption: data.video.caption,
             mime: data.video.mime,
+            poster: data.video.poster,
           });
+          setGalleryRefresh((n) => n + 1);
           return;
         }
         if (!data.jobId) {
@@ -2248,23 +2313,7 @@ export default function App() {
 
         if (data.recommended) {
           const rec = data.recommended;
-          const recIsGemini =
-            rec.provider === 'gemini' ||
-            rec.providerLabel === 'Gemini' ||
-            rec.baseUrl === 'gemini';
-          if (recIsGemini) {
-            if (chatConfig.provider === 'gemini') {
-              const gemModel =
-                rec.model === 'gemini-3.1-flash-lite' || rec.model === 'gemini-3.5-flash-lite'
-                  ? rec.model
-                  : 'gemini-4-hydrogen';
-              setChatConfig((prev) => ({
-                ...prev,
-                provider: 'gemini',
-                geminiModel: gemModel,
-              }));
-            }
-          } else {
+          {
             setChatConfig((prev) => ({
               ...prev,
               provider: 'custom',
@@ -2594,6 +2643,7 @@ export default function App() {
               ttsConfig={ttsConfig}
               isGenerating={isGenerating}
               mediaAvailable={mediaStatus?.available === true}
+              adultMode={chatConfig.adultMode === true}
               generatingPhoto={generatingPhoto}
               onGeneratePhoto={() => void handleGenerateManualPhoto('scene').catch(() => {})}
               onOpenGallery={() => {
@@ -2786,7 +2836,6 @@ export default function App() {
         onSaveConfig={handleSaveStudioConfig}
         ollamaBaseUrl={chatConfig.customBaseUrl}
         chatProvider={chatConfig.provider}
-        geminiModel={chatConfig.geminiModel}
         chatConfig={chatConfig}
         imageConfig={imageConfig}
         motorPresets={motorPresets}

@@ -470,7 +470,7 @@ export function CharacterEditorView({
                         });
                       }}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border border-violet-400/50 bg-violet-400/15 text-violet-200 hover:bg-violet-400/25 cursor-pointer disabled:opacity-50"
-                      title="Generar close-up portrait con Automatic1111 o Gemini"
+                      title="Generar close-up portrait con Colab GPU o SD-Turbo local"
                     >
                       {generatingPortrait ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -927,7 +927,7 @@ export function CharacterEditorView({
                         {character.voiceId} (actual)
                       </option>
                     )}
-                  <optgroup label="Voces integradas (Gemini / Render)">
+                  <optgroup label="Voces Piper locales / Render">
                     {PRESET_VOICES.map((v) => (
                       <option key={v.id} value={v.id}>
                         {v.label}

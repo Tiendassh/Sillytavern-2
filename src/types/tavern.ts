@@ -1,6 +1,6 @@
-export type ChatProvider = 'gemini' | 'custom';
+export type ChatProvider = 'custom';
 
-export type TtsEngineMode = 'chatterbox' | 'elevenlabs' | 'gemini' | 'custom';
+export type TtsEngineMode = 'chatterbox' | 'elevenlabs' | 'custom';
 
 export type TtsTextFilter = 'all' | 'dialogue_only' | 'strip_asterisks';
 
@@ -210,7 +210,6 @@ export interface ChatSession {
 export interface TtsConfig {
   engineMode: TtsEngineMode;
   endpointUrl: string;
-  fallbackToGemini: boolean;
   autoPlay: boolean;
   textFilter: TtsTextFilter;
   defaultVoiceId: string;
@@ -219,7 +218,6 @@ export interface TtsConfig {
 
 export interface ChatModelConfig {
   provider: ChatProvider;
-  geminiModel: 'gemini-4-hydrogen' | 'gemini-3.1-flash-lite' | 'gemini-3.5-flash-lite';
   customBaseUrl: string;
   customModel: string;
   openrouterPreset?: string;
@@ -235,12 +233,10 @@ export interface ChatModelConfig {
   videoEndpointUrl?: string;
   /** Proveedor de imagen/video (local/Colab por defecto). */
   mediaProvider?: MediaProvider;
-  /** Modelo de imagen de OpenRouter (ej. google/gemini-3.1-flash-image). */
-  openrouterImageModel?: string;
-  /** Modelo de video de OpenRouter (ej. google/gemini-omni-1.2-flash). */
-  openrouterVideoModel?: string;
   /** Id del perfil de rol activo (data/prompt-profiles.json). */
   promptProfile?: string;
+  /** Modo adulto +18: inyecta directiva explícita y evita censura en medios. */
+  adultMode?: boolean;
 }
 
 export interface WavVoiceAsset {
@@ -259,7 +255,7 @@ export interface UnifiedWorkspaceBundle {
   personajeActivoId?: string;
 }
 
-export type ImageGenSource = 'auto' | 'automatic1111' | 'gemini';
+export type ImageGenSource = 'auto' | 'automatic1111';
 
 export interface ImageGenConfig {
   source: ImageGenSource;
@@ -277,7 +273,6 @@ export interface SavedChatMotorPreset {
   id: string;
   label: string;
   provider: ChatProvider;
-  geminiModel?: ChatModelConfig['geminiModel'];
   customBaseUrl?: string;
   customModel?: string;
   openrouterPreset?: string;
@@ -312,8 +307,6 @@ export interface MotorPresetCollection {
 }
 
 export interface ServerConfigInfo {
-  hasGeminiKey: boolean;
-  hasGeminiTtsKey?: boolean;
   hasElevenLabsKey?: boolean;
   hasChatterboxUrl: boolean;
   chatterboxUrlConfigured: string;
@@ -358,7 +351,7 @@ export interface ModelValidationResult {
 export interface AutodetectProbeResult {
   provider?: ChatProvider;
   baseUrl: string;
-  providerLabel: 'Ollama' | 'OpenRouter' | 'Gemini' | 'Custom';
+  providerLabel: 'Ollama' | 'OpenRouter' | 'Custom';
   model: string;
   ok: boolean;
   status: number;

@@ -69,6 +69,7 @@ interface ChatViewProps {
   isGenerating: boolean;
   /** Viene de GET /api/media/status (available). Si es false, no se muestran foto/video/avatar. */
   mediaAvailable?: boolean;
+  adultMode?: boolean;
   generatingPhoto?: boolean;
   onGeneratePhoto?: () => void;
   onOpenGallery?: () => void;
@@ -141,6 +142,7 @@ export function ChatView({
   ttsConfig,
   isGenerating,
   mediaAvailable = false,
+  adultMode = false,
   generatingPhoto = false,
   onGeneratePhoto,
   onOpenGallery,
@@ -547,6 +549,14 @@ export function ChatView({
         )
       ).trim()
     : '';
+  const heroVoiceText =
+    lastAssistantCleanText ||
+    stripEstadoForDisplay(
+      applyTavernMacros(character.firstMessage || '', character.name, userPersona.name)
+    ).trim();
+  const heroVoiceKey = lastAssistantMsg
+    ? `${lastAssistantMsg.id}:${lastAssistantMsg.swipeIndex}`
+    : `hero-${character.id}`;
 
   const suggestCacheKey = lastAssistantMsg
     ? `${character.id}:${lastAssistantMsg.id}:${lastAssistantMsg.swipeIndex}`
@@ -883,23 +893,148 @@ export function ChatView({
       {/* Lista de mensajes */}
       <div className="relative z-10 flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 sm:px-6 py-4">
         <div className="mx-auto w-full max-w-2xl space-y-3">
-          {chatEntries.length === 0 && !showTypingDots && (
-            <div className="candy-card p-5 text-center max-w-sm mx-auto mt-6">
-              <Avatar
-                src={character.avatar}
-                name={character.name}
-                size="lg"
-                className="mx-auto mb-3"
-                online
-              />
-              <div className="font-display text-base font-bold text-[#2d1b33]">
-                {character.name}
+          <section className="candy-card overflow-hidden mb-1 candy-msg-in">
+            <div className="relative h-24 sm:h-28 candy-gradient">
+              <div className="absolute inset-0 opacity-30 bg-[radial-gradient(circle_at_20%_20%,#fff_0%,transparent_45%)]" />
+              <div className="absolute right-3 top-3 flex items-center gap-1.5">
+                {adultMode && (
+                  <span className="px-2 py-0.5 rounded-full bg-white/90 text-[#be185d] text-[10px] font-bold tracking-wide">
+                    +18 ADULTOS
+                  </span>
+                )}
+                <span className="px-2 py-0.5 rounded-full bg-white/25 text-white text-[10px] font-semibold backdrop-blur">
+                  En línea
+                </span>
               </div>
-              <p className="mt-1 text-xs text-[#8a7891] leading-relaxed">
-                {character.tagline || 'Escribí o hablá para empezar la charla.'}
-              </p>
             </div>
-          )}
+            <div className="px-4 pb-4 -mt-9 relative">
+              <div className="flex items-end gap-3">
+                <button
+                  type="button"
+                  onClick={openAvatar}
+                  className="relative rounded-full ring-4 ring-white shadow-[0_8px_24px_rgba(190,110,180,0.25)] cursor-pointer shrink-0"
+                  title={`Ver foto de ${character.name}`}
+                >
+                  <Avatar
+                    src={character.avatar}
+                    name={character.name}
+                    size="lg"
+                    className="!w-20 !h-20 sm:!w-24 sm:!h-24"
+                    online
+                  />
+                </button>
+                <div className="min-w-0 flex-1 pb-0.5">
+                  <h2 className="font-display text-lg sm:text-xl font-extrabold text-[#2d1b33] truncate">
+                    {character.name}
+                  </h2>
+                  <p className="text-[11px] sm:text-xs text-[#8a7891] truncate">
+                    {character.tagline || 'Compañía cercana, charla libre'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="mt-2.5 flex flex-wrap gap-1.5">
+                <span className="candy-chip px-2.5 py-1 rounded-full text-[10px] font-semibold border">
+                  {linkedWorld?.name || 'Mundo propio'}
+                </span>
+                {adultMode && (
+                  <span className="candy-chip px-2.5 py-1 rounded-full text-[10px] font-semibold border">
+                    Rol +18
+                  </span>
+                )}
+                {mediaAvailable && (
+                  <span className="candy-chip px-2.5 py-1 rounded-full text-[10px] font-semibold border">
+                    Foto y video
+                  </span>
+                )}
+                <span className="candy-chip px-2.5 py-1 rounded-full text-[10px] font-semibold border">
+                  Voz natural
+                </span>
+              </div>
+
+              <p className="mt-2.5 text-xs leading-relaxed text-[#5c4a64] line-clamp-3">
+                {applyTavernMacros(
+                  (character.description || character.scenario || character.tagline || 'Escribile para empezar una charla en personaje.').replace(/\{\{char\}\}/gi, character.name).replace(/\{\{user\}\}/gi, userPersona.name),
+                  character.name,
+                  userPersona.name
+                )}
+              </p>
+
+              <div className="mt-3 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    inputRef.current?.focus();
+                    inputRef.current?.scrollIntoView({ block: 'center' });
+                  }}
+                  className="candy-btn candy-btn--primary min-h-[42px] !px-4 text-xs"
+                >
+                  <Sparkles className="w-4 h-4" />
+                  <span>Chatear ahora</span>
+                </button>
+                {mediaAvailable && onGeneratePhoto && (
+                  <button
+                    type="button"
+                    onClick={onGeneratePhoto}
+                    disabled={generatingPhoto}
+                    className="candy-btn candy-btn--soft min-h-[42px] !px-3.5 text-xs disabled:opacity-50"
+                  >
+                    {generatingPhoto ? (
+                      <Loader2 className="w-4 h-4 animate-spin text-[#f43f8e]" />
+                    ) : (
+                      <Wand2 className="w-4 h-4 text-[#f43f8e]" />
+                    )}
+                    <span>{generatingPhoto ? 'Generando…' : 'Pedir foto'}</span>
+                  </button>
+                )}
+                {mediaAvailable && onGenerateVideo && (
+                  <button
+                    type="button"
+                    onClick={onGenerateVideo}
+                    disabled={generatingVideo || Boolean(mediaJobLabel)}
+                    className="candy-btn candy-btn--soft min-h-[42px] !px-3.5 text-xs disabled:opacity-50"
+                  >
+                    {generatingVideo ? (
+                      <Loader2 className="w-4 h-4 animate-spin text-[#a855f7]" />
+                    ) : (
+                      <Video className="w-4 h-4 text-[#a855f7]" />
+                    )}
+                    <span>{generatingVideo ? 'Grabando…' : 'Pedir video'}</span>
+                  </button>
+                )}
+                {heroVoiceText && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (audioState.activeMessageId === heroVoiceKey) onTogglePauseAudio();
+                      else onPlayMessageAudio(heroVoiceKey, heroVoiceText);
+                    }}
+                    disabled={audioState.loadingMessageId === heroVoiceKey}
+                    className="candy-btn candy-btn--soft min-h-[42px] !px-3.5 text-xs disabled:opacity-50"
+                  >
+                    {audioState.loadingMessageId === heroVoiceKey ? (
+                      <Loader2 className="w-4 h-4 animate-spin text-[#a855f7]" />
+                    ) : audioState.activeMessageId === heroVoiceKey && isSpeaking ? (
+                      <Pause className="w-4 h-4 text-[#a855f7]" />
+                    ) : (
+                      <Volume2 className="w-4 h-4 text-[#a855f7]" />
+                    )}
+                    <span>{isSpeaking && audioState.activeMessageId === heroVoiceKey ? 'Pausar voz' : 'Escuchar voz'}</span>
+                  </button>
+                )}
+                {onOpenGallery && (
+                  <button
+                    type="button"
+                    onClick={onOpenGallery}
+                    className="candy-btn candy-btn--soft min-h-[42px] !px-3.5 text-xs"
+                  >
+                    <Images className="w-4 h-4 text-[#be185d]" />
+                    <span>Galería</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          </section>
 
           {chatEntries.map((entry) => {
             const isUser = entry.role === 'user';
@@ -1612,9 +1747,7 @@ export function ChatView({
                   <Settings className="w-4 h-4 text-[#a855f7]" />
                   <span>
                     Configurar (
-                    {chatConfig.provider === 'gemini'
-                      ? chatConfig.geminiModel || 'Gemini'
-                      : chatConfig.customModel || 'modelo'}
+                    {chatConfig.customModel || 'modelo'}
                     )
                   </span>
                 </button>

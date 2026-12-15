@@ -92,7 +92,6 @@ interface ConfigMenuModalProps {
   onSaveConfig: (next: OllamaStudioConfig) => Promise<void>;
   ollamaBaseUrl: string;
   chatProvider?: ChatProvider;
-  geminiModel?: string;
   chatConfig?: ChatModelConfig;
   imageConfig?: ImageGenConfig;
   motorPresets?: MotorPresetCollection;
@@ -166,7 +165,6 @@ export function ConfigMenuModal({
   onSaveConfig,
   ollamaBaseUrl,
   chatProvider = 'custom',
-  geminiModel = 'gemini-4-hydrogen',
   chatConfig,
   imageConfig,
   motorPresets = DEFAULT_MOTOR_PRESET_COLLECTION,
@@ -347,19 +345,16 @@ export function ConfigMenuModal({
       setAutodetectResult(result);
       if (result.recommended) {
         const rec = result.recommended;
-        const isGem = rec.provider === 'gemini' || rec.providerLabel === 'Gemini' || rec.baseUrl === 'gemini';
-        if (!isGem) {
-          const chosen = rec.model;
-          setDraft((prev) => ({
-            ...prev,
-            active_model: chosen,
-            models: {
-              ...prev.models,
-              [chosen]: prev.models[chosen] ?? createDefaultModelParams(),
-            },
-          }));
-          setSelectedModel(chosen);
-        }
+        const chosen = rec.model;
+        setDraft((prev) => ({
+          ...prev,
+          active_model: chosen,
+          models: {
+            ...prev.models,
+            [chosen]: prev.models[chosen] ?? createDefaultModelParams(),
+          },
+        }));
+        setSelectedModel(chosen);
       }
       void fetchInstalledModels();
     } catch (err) {
@@ -773,10 +768,10 @@ export function ConfigMenuModal({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          provider: chatProvider,
-          model: chatProvider === 'gemini' ? geminiModel : modelToUse,
+          provider: 'custom',
+          model: modelToUse,
           customBaseUrl: normalizeChatBaseUrl(ollamaBaseUrl || 'http://127.0.0.1:11434'),
-          allowFallback: chatProvider === 'gemini',
+          allowFallback: false,
           temperature: modelParams.temperature,
           maxTokens: modelParams.max_tokens,
           top_p: modelParams.top_p,
@@ -1046,7 +1041,7 @@ export function ConfigMenuModal({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h3 className="text-sm font-semibold text-slate-100">
-                        Completador de Texto (Llama / Ollama / Colab / OpenRouter / Gemini)
+                        Completador de Texto (Llama / Ollama / Colab / OpenRouter)
                       </h3>
                       <p className="text-xs text-slate-400 mt-0.5">
                         Elegí un modelo preguardado o pegá la URL de tu Ollama local / túnel Colab.
@@ -1054,9 +1049,7 @@ export function ConfigMenuModal({
                     </div>
                     <span className="text-xs font-mono-tabular text-violet-200">
                       Activo:{' '}
-                      {chatConfig.provider === 'gemini'
-                        ? `Gemini (${chatConfig.geminiModel})`
-                        : `${chatConfig.customModel || 'sin modelo'} @ ${normalizeChatBaseUrl(chatConfig.customBaseUrl)}`}
+                      {`${chatConfig.customModel || 'sin modelo'} @ ${normalizeChatBaseUrl(chatConfig.customBaseUrl)}`}
                     </span>
                   </div>
 
@@ -1068,10 +1061,7 @@ export function ConfigMenuModal({
                       <select
                         value={
                           motorPresets.chatPresets.find((p) => {
-                            if (p.provider !== chatConfig.provider) return false;
-                            if (p.provider === 'gemini') {
-                              return (p.geminiModel || 'gemini-4-hydrogen') === (chatConfig.geminiModel || 'gemini-4-hydrogen');
-                            }
+                            if (p.provider !== 'custom') return false;
                             return (
                               normalizeChatBaseUrl(p.customBaseUrl || '') === normalizeChatBaseUrl(chatConfig.customBaseUrl || '') &&
                               (p.customModel || '').trim() === (chatConfig.customModel || '').trim()
@@ -1082,8 +1072,7 @@ export function ConfigMenuModal({
                           const found = motorPresets.chatPresets.find((p) => p.id === e.target.value);
                           if (!found) return;
                           onChangeChatConfig({
-                            provider: found.provider,
-                            ...(found.geminiModel ? { geminiModel: found.geminiModel } : {}),
+                            provider: 'custom',
                             ...(found.customBaseUrl !== undefined ? { customBaseUrl: found.customBaseUrl } : {}),
                             ...(found.customModel !== undefined ? { customModel: found.customModel } : {}),
                             ...(found.openrouterPreset !== undefined ? { openrouterPreset: found.openrouterPreset } : {}),
@@ -1143,17 +1132,6 @@ export function ConfigMenuModal({
                           }`}
                         >
                           OpenRouter
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onChangeChatConfig({ provider: 'gemini' })}
-                          className={`px-3 py-2 text-xs font-semibold rounded-lg border cursor-pointer ${
-                            chatConfig.provider === 'gemini'
-                              ? 'bg-emerald-500 text-slate-950 border-emerald-400'
-                              : 'bg-[#0d1117] border-slate-700 text-slate-200 hover:border-slate-500'
-                          }`}
-                        >
-                          Gemini
                         </button>
                       </div>
                     </div>
@@ -1295,16 +1273,14 @@ export function ConfigMenuModal({
                       </p>
                     </div>
                     <span className="text-xs font-mono-tabular text-slate-300">
-                      {imageConfig.source === 'gemini'
-                        ? 'Gemini Imagen'
-                        : imageConfig.endpointUrl || 'Sin URL'}
+                      {imageConfig.endpointUrl || 'Colab / Local'}
                     </span>
                   </div>
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                     <div>
                       <label className="block text-xs font-medium text-slate-300 mb-1">
-                        Selector preguardado (Colab / Local / Gemini)
+                        Selector preguardado (Colab / Local)
                       </label>
                       <select
                         value={
@@ -1352,8 +1328,7 @@ export function ConfigMenuModal({
                         className="w-full min-h-[44px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
                       >
                         <option value="automatic1111">Automatic1111 / Stable Diffusion (Colab / Local)</option>
-                        <option value="auto">Automático (Automatic1111 si hay URL, sino Gemini)</option>
-                        <option value="gemini">Gemini Imagen integrado</option>
+                        <option value="auto">Automático (Colab GPU con fallback local SD-Turbo)</option>
                       </select>
                     </div>
                   </div>
@@ -1424,7 +1399,7 @@ export function ConfigMenuModal({
                         type="button"
                         onClick={() => {
                           const clean = imageConfig.endpointUrl.trim().replace(/\/+$/, '');
-                          if (!clean && imageConfig.source !== 'gemini') return;
+                          if (!clean) return;
                           onChangeMotorPresets({
                             ...motorPresets,
                             imagePresets: [

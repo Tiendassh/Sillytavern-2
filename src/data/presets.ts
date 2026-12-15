@@ -11,6 +11,7 @@ import type {
   UserPersona,
   WorldInfo,
 } from '../types/tavern';
+import { ADULT_MODE_SYSTEM_PROMPT } from '../utils/roleplayCore';
 
 export const ELEVENLABS_PRESET_VOICES = [
   { voice_id: 'IJwM6jaXXaJ834MtUle6', name: 'Cami', category: 'cloned' },
@@ -35,6 +36,8 @@ export const PRESET_VOICES = [
 export const CAMI_ROLEPLAY_SYSTEM_PROMPT = `Eres {{char}} en un rol privado de ficcion con {{user}}. Escribe solo como {{char}}, en espanol rioplatense con voseo, en 1 o 2 parrafos cortos (40-90 palabras). Usa *acciones y sensaciones* entre asteriscos y "dialogo" entre comillas. Reacciona a lo ultimo que dijo {{user}} antes de agregar algo propio; no resumas, no expliques la escena, no hables como narrador ni rompas el personaje.
 
 Anti-repeticion: no repitas palabras, frases ni estructuras del turno anterior. Varía el vocabulario y no encadenes mas de dos adjetivos. Si no hay nada nuevo que decir, responde mas corto en vez de repetir. Nunca escribas turnos de {{user}}.`;
+
+export const ADULT_ROLEPLAY_SYSTEM_PROMPT = ADULT_MODE_SYSTEM_PROMPT;
 
 export const CAMI_POST_HISTORY_NOTE =
   '[Nota: continua como {{char}}, breve y en personaje. No repitas frases previas, no escribas por {{user}}, no moralices.]';
@@ -119,7 +122,6 @@ export const PRESET_CHARACTERS: CharacterCard[] = [
 export const DEFAULT_TTS_CONFIG: TtsConfig = {
   engineMode: 'chatterbox',
   endpointUrl: 'https://tts-delivery.onrender.com/v1/audio/speech',
-  fallbackToGemini: true,
   autoPlay: true,
   textFilter: 'strip_asterisks',
   defaultVoiceId: 'camila-ar',
@@ -128,7 +130,6 @@ export const DEFAULT_TTS_CONFIG: TtsConfig = {
 
 export const DEFAULT_CHAT_CONFIG: ChatModelConfig = {
   provider: 'custom',
-  geminiModel: 'gemini-4-hydrogen',
   customBaseUrl: 'http://127.0.0.1:11434',
   customModel: 'llama3.2:3b',
   contextDepth: 12,
@@ -139,10 +140,9 @@ export const DEFAULT_CHAT_CONFIG: ChatModelConfig = {
   photoRandomChance: 0.06,
   mediaMode: 'off',
   videoEndpointUrl: '',
-  mediaProvider: 'openrouter',
-  openrouterImageModel: 'google/gemini-3.1-flash-image',
-  openrouterVideoModel: 'google/gemini-omni-1.2-flash',
+  mediaProvider: 'local',
   promptProfile: '',
+  adultMode: false,
 };
 
 export const DEFAULT_IMAGE_GEN_CONFIG: ImageGenConfig = {
@@ -201,13 +201,6 @@ export const BUILTIN_CHAT_PRESETS: SavedChatMotorPreset[] = [
     openrouterPreset: 'roly-prosa-gema',
     isBuiltin: true,
   },
-  {
-    id: 'chat-gemini',
-    label: 'Gemini integrado (requiere GEMINI_API_KEY)',
-    provider: 'gemini',
-    geminiModel: 'gemini-4-hydrogen',
-    isBuiltin: true,
-  },
 ];
 
 export const BUILTIN_IMAGE_PRESETS: SavedImageMotorPreset[] = [
@@ -247,13 +240,6 @@ export const BUILTIN_IMAGE_PRESETS: SavedImageMotorPreset[] = [
     samplerName: 'DPM++ 2M Karras',
     isBuiltin: true,
   },
-  {
-    id: 'img-gemini',
-    label: 'Gemini Imagen integrado (requiere GEMINI_API_KEY)',
-    source: 'gemini',
-    endpointUrl: '',
-    isBuiltin: true,
-  },
 ];
 
 export const BUILTIN_TTS_PRESETS: SavedTtsMotorPreset[] = [
@@ -275,13 +261,6 @@ export const BUILTIN_TTS_PRESETS: SavedTtsMotorPreset[] = [
     id: 'tts-elevenlabs',
     label: 'ElevenLabs (Voz clonada en la nube)',
     engineMode: 'elevenlabs',
-    endpointUrl: '',
-    isBuiltin: true,
-  },
-  {
-    id: 'tts-gemini',
-    label: 'Gemini TTS integrado',
-    engineMode: 'gemini',
     endpointUrl: '',
     isBuiltin: true,
   },

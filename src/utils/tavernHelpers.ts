@@ -114,7 +114,6 @@ export async function synthesizeSpeechAudio(params: {
     body: JSON.stringify({
       engineMode: ttsConfig.engineMode,
       endpointUrl: ttsConfig.endpointUrl,
-      fallbackToGemini: ttsConfig.fallbackToGemini,
       text: spokenText,
       voice: character.voiceId.trim() || ttsConfig.defaultVoiceId.trim() || 'camila-ar',
       voiceWavFile: character.voiceWavFile.trim(),

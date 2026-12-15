@@ -11,7 +11,6 @@ import path from 'node:path';
 import fs from 'node:fs';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
-import { GoogleGenAI } from '@google/genai';
 import type {
   CharacterCard,
   ImageGenConfig,
@@ -20,12 +19,15 @@ import type {
   UserProfile,
 } from './src/types/tavern.ts';
 import {
+  ADULT_MODE_MEDIA_PROMPT,
   buildActiveSceneInjection,
+  buildAdultModeDirective,
   buildCharacterPhotoPrompt,
   buildDistilledUserSheet,
   buildEmotionalSystemDirective,
   buildTurnPacingConstraint,
   createDefaultUserProfile,
+  DEFAULT_ADULT_NEGATIVE_PROMPT,
   DEFAULT_OPENROUTER_MODEL,
   getCharacterAddressName,
   migrateSceneState,
@@ -104,7 +106,7 @@ export interface GaleriaItem {
   seed?: number;
   modelo?: string;
   /** Motor real que generó el archivo: 'colab' (GPU) o 'sd-turbo' (VPS). */
-  motor?: 'colab' | 'sd-turbo';
+  motor?: 'colab' | 'sd-turbo' | 'local-slideshow';
   /** photo (default) | video */
   tipo?: 'photo' | 'video';
   /** Miniatura (primer frame) de un video. */
@@ -241,13 +243,14 @@ function buildGalleryPrompt(params: {
   character: CharacterCard;
   scene: SceneState;
   request: ReturnType<typeof parsePhotoRequest>;
+  adultMode?: boolean;
 }): {
   prompt: string;
   promptBase: string;
   negativePrompt: string;
   etiqueta: string;
 } {
-  const { character, scene, request } = params;
+  const { character, scene, request, adultMode } = params;
   const name = (character.name || 'Personaje').trim() || 'Personaje';
   const desc =
     (typeof character.description === 'string' ? character.description : '')
@@ -267,19 +270,21 @@ function buildGalleryPrompt(params: {
   const promptBase = `Fotografía vertical realista a color de ${name}. Apariencia estable: ${desc}. La misma persona en todas las fotos, rostro y rasgos consistentes, tonos de piel naturales.`;
   const prompt = [
     promptBase,
+    adultMode ? ADULT_MODE_MEDIA_PROMPT + '.' : '',
     `Encuadre: ${request.shot}.`,
     `Lugar: ${lugar}.`,
     `Vestimenta: ${ropa}.`,
     `Iluminación: ${luz}.`,
     `Estilo: foto de celular, cámara frontal, grano natural, textura de piel real, sin pose de estudio.`,
     `Restricción estricta: sin texto, sin letras, sin marcas de agua, sin interfaz, sin manos deformes.`,
-  ].join(' ');
+  ]
+    .filter(Boolean)
+    .join(' ');
 
   return {
     prompt,
     promptBase,
-    negativePrompt:
-      'texto, letras, marca de agua, interfaz, manos deformes, dedos extra, cartoon, 3d render, piel plástica, borroso',
+    negativePrompt: DEFAULT_ADULT_NEGATIVE_PROMPT,
     etiqueta: request.etiqueta || 'selfie',
   };
 }
@@ -298,6 +303,9 @@ interface GalleryJob {
   character: CharacterCard;
   scene: SceneState;
   request: ReturnType<typeof parsePhotoRequest>;
+  image?: string;
+  strength?: number;
+  adultMode?: boolean;
 }
 
 const galleryJobs = new Map<string, GalleryJob>();
@@ -336,6 +344,10 @@ async function generateImageWithFallback(params: {
   height: number;
   steps: number;
   seed?: number;
+  /** Imagen de perfil/referencia para img2img (data URL base64 o URL). */
+  image?: string;
+  /** Fuerza de img2img (0.35-0.55 recomendado). */
+  strength?: number;
   /**
    * Va directo a sd-turbo local: no consulta el /health del Colab ni registra
    * fallbackReason. Lo usa el camino mediaProvider:"local" del panel, donde
@@ -358,6 +370,8 @@ async function generateImageWithFallback(params: {
           height: params.height,
           steps: params.steps,
           seed: params.seed,
+          image: params.image,
+          strength: params.strength,
           timeoutMs: 180_000,
         });
         return {
@@ -418,11 +432,68 @@ async function generateImageWithFallback(params: {
   };
 }
 
+function resolveAvatarImageDataUrl(avatar?: string): string | undefined {
+  const raw = (avatar || '').trim();
+  if (!raw) return undefined;
+  if (/^data:image\//i.test(raw)) return raw;
+  if (/^https?:\/\//i.test(raw)) return raw;
+  const mimeFor = (name: string): string => {
+    const ext = path.extname(name).toLowerCase();
+    if (ext === '.jpg' || ext === '.jpeg') return 'image/jpeg';
+    if (ext === '.webp') return 'image/webp';
+    if (ext === '.gif') return 'image/gif';
+    return 'image/png';
+  };
+  try {
+    if (raw.startsWith('/api/avatars/file/')) {
+      const name = path.basename(decodeURIComponent(raw.slice('/api/avatars/file/'.length).split('?')[0]));
+      const full = path.resolve(AVATARS_DIR, name);
+      if (full.startsWith(AVATARS_DIR + path.sep) && fs.existsSync(full)) {
+        return `data:${mimeFor(name)};base64,${fs.readFileSync(full).toString('base64')}`;
+      }
+    }
+    if (raw.startsWith('/api/photos/file/')) {
+      const name = path.basename(decodeURIComponent(raw.slice('/api/photos/file/'.length).split('?')[0]));
+      const full = path.resolve(PHOTOS_DIR, name);
+      if (full.startsWith(PHOTOS_DIR + path.sep) && fs.existsSync(full)) {
+        return `data:${mimeFor(name)};base64,${fs.readFileSync(full).toString('base64')}`;
+      }
+    }
+    if (raw.startsWith('/api/galeria/file/')) {
+      const rest = raw.slice('/api/galeria/file/'.length).split('?')[0].split('/');
+      if (rest.length >= 2) {
+        const slug = safePersonajeSlug(decodeURIComponent(rest[0]));
+        const name = path.basename(decodeURIComponent(rest[1]));
+        const full = path.resolve(MEDIA_DIR, slug, name);
+        if (full.startsWith(path.resolve(MEDIA_DIR, slug) + path.sep) && fs.existsSync(full)) {
+          return `data:${mimeFor(name)};base64,${fs.readFileSync(full).toString('base64')}`;
+        }
+      }
+    }
+  } catch {
+    // ignore and fall back to raw avatar URL
+  }
+  return raw;
+}
+
+function normalizeImageDataUrl(raw?: string): string | undefined {
+  const val = (raw || '').trim();
+  if (!val) return undefined;
+  if (/^data:image\//i.test(val)) return val;
+  if (/^https?:\/\//i.test(val)) return val;
+  if (/^[A-Za-z0-9+/=\s]{200,}$/.test(val)) {
+    const clean = val.replace(/\s+/g, '');
+    return `data:image/png;base64,${clean}`;
+  }
+  return resolveAvatarImageDataUrl(val);
+}
+
 async function runGalleryJob(job: GalleryJob): Promise<GaleriaItem> {
   const promptParts = buildGalleryPrompt({
     character: job.character,
     scene: job.scene,
     request: job.request,
+    adultMode: job.adultMode,
   });
   const seed = gallerySeedFor(job.personajeId);
   const startedAt = Date.now();
@@ -433,6 +504,8 @@ async function runGalleryJob(job: GalleryJob): Promise<GaleriaItem> {
     height: 832,
     steps: 6,
     seed,
+    image: job.image,
+    strength: job.strength,
   });
 
   const slug = safePersonajeSlug(job.personajeId);
@@ -521,6 +594,9 @@ export interface ColabVideoJob {
   finishedAt?: number;
   error?: string;
   requestEtiqueta?: string;
+  image?: string;
+  strength?: number;
+  adultMode?: boolean;
   item?: GaleriaItem;
 }
 
@@ -532,8 +608,9 @@ function buildVideoPrompt(params: {
   character: CharacterCard;
   scene: SceneState;
   request: ReturnType<typeof parseVideoRequest>;
+  adultMode?: boolean;
 }): string {
-  const { character, scene, request } = params;
+  const { character, scene, request, adultMode } = params;
   const name = (character.name || 'Personaje').trim() || 'Personaje';
   const desc =
     (typeof character.description === 'string' ? character.description : '')
@@ -547,12 +624,15 @@ function buildVideoPrompt(params: {
   const accion = request.accion || 'mirando a cámara, respirando y moviéndose con naturalidad';
   return [
     `Video vertical de celular, realista, de ${name}. Apariencia estable: ${desc}. La misma persona de las fotos, rostro y rasgos consistentes, tonos de piel naturales.`,
+    adultMode ? ADULT_MODE_MEDIA_PROMPT + '.' : '',
     `Acción: ${accion}.`,
     `Encuadre: ${request.shot}.`,
     `Lugar: ${lugar}. Vestimenta: ${ropa}.`,
     `Iluminación natural suave, cámara en mano con micro movimiento, textura de piel real.`,
     `Sin texto, sin letras, sin marcas de agua, sin manos deformes.`,
-  ].join(' ');
+  ]
+    .filter(Boolean)
+    .join(' ');
 }
 
 function makeVideoPoster(mp4Path: string, posterPath: string): boolean {
@@ -569,16 +649,129 @@ function makeVideoPoster(mp4Path: string, posterPath: string): boolean {
   }
 }
 
-async function runVideoJob(job: ColabVideoJob): Promise<GaleriaItem> {
+async function generateLocalSlideshowItem(params: {
+  personajeId: string;
+  personajeNombre?: string;
+  prompt: string;
+  imageBase64?: string;
+  seconds?: number;
+  etiqueta?: string;
+  mensajeId?: string;
+}): Promise<GaleriaItem> {
   const startedAt = Date.now();
-  const result = await colabGenerateVideo({
-    prompt: job.prompt,
-    frames: COLAB_VIDEO_FRAMES,
-    fps: COLAB_VIDEO_FPS,
+  let imageBase64 =
+    params.imageBase64 && /^data:image\//i.test(params.imageBase64)
+      ? params.imageBase64
+      : '';
+  if (!imageBase64) {
+    const localImg = await generateImageWithFallback({
+      prompt: params.prompt,
+      negativePrompt: DEFAULT_ADULT_NEGATIVE_PROMPT,
+      width: 512,
+      height: 640,
+      steps: 4,
+      seed: gallerySeedFor(params.personajeId),
+      forceLocal: true,
+    });
+    imageBase64 = `data:${localImg.mime};base64,${localImg.buffer.toString('base64')}`;
+  }
+  const seconds = Math.max(3, Math.min(10, Number(params.seconds) || 5));
+  const vidRes = await fetch(`${LOCAL_MEDIA_BASE}/api/video/slideshow`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      image_base64: imageBase64,
+      seconds,
+      zoom: 1.15,
+      prompt: params.prompt,
+      width: 480,
+      height: 832,
+    }),
+    signal: AbortSignal.timeout(120_000),
+  });
+  const vidJson: any = await vidRes.json().catch(() => null);
+  if (!vidRes.ok || !vidJson?.ok || !vidJson?.url) {
+    throw new Error(
+      (vidJson && (vidJson.error || vidJson.detail)) ||
+        `El motor local de video falló (HTTP ${vidRes.status}).`
+    );
+  }
+  const sourceName = path.basename(String(vidJson.filename || vidJson.url));
+  const sourcePath = path.resolve(VIDEOS_DIR, sourceName);
+  if (!sourcePath.startsWith(VIDEOS_DIR + path.sep) || !fs.existsSync(sourcePath)) {
+    throw new Error('El video local generado no se encontró en disco.');
+  }
+  const buffer = fs.readFileSync(sourcePath);
+  const slug = safePersonajeSlug(params.personajeId);
+  const dir = path.resolve(MEDIA_DIR, slug);
+  fs.mkdirSync(dir, { recursive: true });
+  const id = `vid_${slug}_${Date.now().toString(36)}`;
+  const filename = `${id}.mp4`;
+  const target = path.resolve(dir, filename);
+  fs.writeFileSync(target, buffer);
+  let poster: string | undefined;
+  let posterUrl: string | undefined;
+  const posterName = `${id}.jpg`;
+  const posterPath = path.resolve(dir, posterName);
+  if (makeVideoPoster(target, posterPath)) {
+    poster = path.relative(DATA_DIR, posterPath);
+    posterUrl = `/api/galeria/file/${encodeURIComponent(slug)}/${encodeURIComponent(posterName)}`;
+  }
+  const item: GaleriaItem = {
+    id,
+    personajeId: params.personajeId,
+    mensajeId: params.mensajeId,
+    prompt: params.prompt,
+    archivo: path.relative(DATA_DIR, target),
+    url: `/api/galeria/file/${encodeURIComponent(slug)}/${encodeURIComponent(filename)}`,
     width: 480,
     height: 832,
-    timeoutMs: 300_000,
-  });
+    modelo: 'ffmpeg-zoompan',
+    motor: 'local-slideshow',
+    tipo: 'video',
+    poster,
+    posterUrl,
+    durationSec: seconds,
+    fps: 25,
+    trigger: 'explicit',
+    etiqueta: params.etiqueta || 'video',
+    createdAt: new Date().toISOString(),
+  };
+  registerGaleriaItem(item);
+  console.log(
+    `[video] ${params.personajeId} -> ${filename} motor=local-slideshow (${Date.now() - startedAt}ms)`
+  );
+  return item;
+}
+
+async function runVideoJob(job: ColabVideoJob): Promise<GaleriaItem> {
+  const startedAt = Date.now();
+  let result: Awaited<ReturnType<typeof colabGenerateVideo>>;
+  try {
+    result = await colabGenerateVideo({
+      prompt: job.prompt,
+      frames: COLAB_VIDEO_FRAMES,
+      fps: COLAB_VIDEO_FPS,
+      width: 480,
+      height: 832,
+      image: job.image,
+      strength: job.strength,
+      timeoutMs: 300_000,
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.warn(`[video] Colab falló (${msg}); uso fallback local slideshow.`);
+    invalidateColabHealth();
+    return generateLocalSlideshowItem({
+      personajeId: job.personajeId,
+      personajeNombre: job.personajeNombre,
+      prompt: job.prompt,
+      imageBase64: job.image,
+      seconds: COLAB_VIDEO_FRAMES / COLAB_VIDEO_FPS,
+      etiqueta: job.requestEtiqueta,
+      mensajeId: job.mensajeId,
+    });
+  }
   const slug = safePersonajeSlug(job.personajeId);
   const dir = path.resolve(MEDIA_DIR, slug);
   fs.mkdirSync(dir, { recursive: true });
@@ -968,8 +1161,8 @@ function normalizeHttpUrl(raw: string): string {
   if (
     lower === 'chatterbox' ||
     lower === 'elevenlabs' ||
-    lower === 'gemini' ||
-    lower === 'native'
+    lower === 'piper' ||
+    lower === 'xtts'
   ) {
     return trimmed;
   }
@@ -1090,271 +1283,30 @@ function getConfiguredChatterboxUrl(): string {
   const lowerLegacy = rawLegacy.toLowerCase();
   if (
     lowerLegacy === 'elevenlabs' ||
-    lowerLegacy === 'gemini' ||
-    lowerLegacy === 'native' ||
-    lowerLegacy === 'local'
+    lowerLegacy === 'local' ||
+    lowerLegacy === 'piper' ||
+    lowerLegacy === 'xtts'
   ) {
     return '';
   }
   return DEFAULT_RENDER_TTS_URL;
 }
 
-function getDefaultTtsEngine(): 'chatterbox' | 'elevenlabs' | 'gemini' | 'custom' {
+function getDefaultTtsEngine(): 'chatterbox' | 'elevenlabs' | 'custom' {
   const raw = (process.env.TTS_ENDPOINT_URL || '').trim().toLowerCase();
   if (raw === 'elevenlabs') return 'elevenlabs';
-  if (raw === 'gemini' || raw === 'native') return 'gemini';
   if (
     process.env.CHATTERBOX_URL?.trim() ||
     raw.startsWith('http://') ||
     raw.startsWith('https://') ||
-    raw === 'chatterbox'
+    raw === 'chatterbox' ||
+    raw === 'piper' ||
+    raw === 'xtts'
   ) {
     return 'chatterbox';
   }
   if (getElevenLabsApiKey()) return 'elevenlabs';
-  return 'chatterbox'; // Gemini desactivado: siempre endpoint HTTP
-}
-
-interface GeminiVoiceProfile {
-  id: string;
-  name: string;
-  region: string;
-  baseVoice: 'Kore' | 'Zephyr' | 'Puck' | 'Charon' | 'Fenrir';
-  style: string;
-}
-
-const GEMINI_TTS_VOICES: GeminiVoiceProfile[] = [
-  {
-    id: 'camila-ar',
-    name: 'Camila Pereyra',
-    region: 'Buenos Aires / Litoral (Argentina)',
-    baseVoice: 'Zephyr',
-    style:
-      'Cálida, natural y expresiva mujer argentina. Habla con voseo rioplatense fluido, ritmo cercano y natural.',
-  },
-  {
-    id: 'valentina-ar',
-    name: 'Valentina Gómez',
-    region: 'Buenos Aires (Argentina)',
-    baseVoice: 'Kore',
-    style:
-      'Voz femenina argentina cálida y empática, articulación clara y entonación cercana.',
-  },
-  {
-    id: 'lucia-ar',
-    name: 'Lucía Ferreyra',
-    region: 'Córdoba (Argentina)',
-    baseVoice: 'Zephyr',
-    style:
-      'Voz femenina argentina luminosa y conversacional con leve tonada cordobesa.',
-  },
-  {
-    id: 'sofia-ar',
-    name: 'Sofía Benítez',
-    region: 'Rosario (Argentina)',
-    baseVoice: 'Kore',
-    style: 'Voz femenina serena y clara con cadencia pausada.',
-  },
-  {
-    id: 'julieta-misiones-ar',
-    name: 'Julieta Acosta',
-    region: 'Posadas (Misiones)',
-    baseVoice: 'Kore',
-    style:
-      'Voz femenina cálida y cercana de Posadas, Misiones, entonación suave del litoral.',
-  },
-];
-
-const GEMINI_PREBUILT_ALIASES: Record<string, GeminiVoiceProfile['baseVoice']> = {
-  kore: 'Kore',
-  zephyr: 'Zephyr',
-  puck: 'Puck',
-  charon: 'Charon',
-  fenrir: 'Fenrir',
-};
-
-function resolveGeminiVoice(rawVoice: string): {
-  voiceName: GeminiVoiceProfile['baseVoice'];
-  style: string;
-} {
-  const normalized = rawVoice.trim().toLowerCase();
-  const profile = GEMINI_TTS_VOICES.find(
-    (v) => v.id.toLowerCase() === normalized || v.name.toLowerCase() === normalized
-  );
-  if (profile) {
-    return { voiceName: profile.baseVoice, style: profile.style };
-  }
-  const alias = GEMINI_PREBUILT_ALIASES[normalized];
-  if (alias) {
-    return {
-      voiceName: alias,
-      style: 'Voz natural y expresiva acorde al idioma del texto.',
-    };
-  }
-  return {
-    voiceName: 'Zephyr',
-    style: 'Voz femenina argentina natural, cálida y expresiva.',
-  };
-}
-
-function ensureWavBuffer(buf: Buffer, mimeType?: string): Buffer {
-  if (buf.length >= 4 && buf.subarray(0, 4).toString('ascii') === 'RIFF') {
-    return buf;
-  }
-  const rateMatch = (mimeType || '').match(/rate=(\d+)/i);
-  const sampleRate = rateMatch ? Number(rateMatch[1]) || 24000 : 24000;
-  const header = Buffer.alloc(44);
-  header.write('RIFF', 0);
-  header.writeUInt32LE(36 + buf.length, 4);
-  header.write('WAVEfmt ', 8);
-  header.writeUInt32LE(16, 16);
-  header.writeUInt16LE(1, 20);
-  header.writeUInt16LE(1, 22);
-  header.writeUInt32LE(sampleRate, 24);
-  header.writeUInt32LE(sampleRate * 2, 28);
-  header.writeUInt16LE(2, 32);
-  header.writeUInt16LE(16, 34);
-  header.write('data', 36);
-  header.writeUInt32LE(buf.length, 40);
-  return Buffer.concat([header, buf]);
-}
-
-function getGeminiClient(): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
-    return null;
-  }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      timeout: 15000,
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
-}
-
-function getGeminiTtsClient(): GoogleGenAI | null {
-  const apiKey =
-    process.env.GEMINI_TTS_API_KEY?.trim() ||
-    process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
-    return null;
-  }
-  return new GoogleGenAI({
-    apiKey,
-    apiVersion: 'v1beta',
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
-}
-
-async function runGeminiTtsModel(params: {
-  ai: GoogleGenAI;
-  modelId: string;
-  text: string;
-  voiceName: GeminiVoiceProfile['baseVoice'];
-  style: string;
-}): Promise<{ audioBuffer: Buffer; modelUsed: string }> {
-  const supportsSpeechMetadata = params.modelId.startsWith('gemini-3.8-');
-  const response = await params.ai.models.generateContent({
-    model: params.modelId,
-    contents: [
-      {
-        role: 'user',
-        parts: [
-          supportsSpeechMetadata
-            ? {
-                text: params.text,
-                speechMetadata: { style: params.style },
-              }
-            : { text: params.text },
-        ],
-      },
-    ],
-    config: {
-      responseModalities: ['AUDIO'],
-      speechConfig: {
-        voiceConfig: {
-          prebuiltVoiceConfig: { voiceName: params.voiceName },
-        },
-      },
-    },
-  });
-
-  const inlinePart =
-    response.candidates?.[0]?.content?.parts?.[0]?.inlineData;
-  if (!inlinePart?.data) {
-    throw new Error('Gemini TTS no devolvió datos de audio.');
-  }
-  const rawBuffer = Buffer.from(inlinePart.data, 'base64');
-  return {
-    audioBuffer: ensureWavBuffer(rawBuffer, inlinePart.mimeType),
-    modelUsed: params.modelId,
-  };
-}
-
-async function synthesizeGeminiSpeech(params: {
-  text: string;
-  voice: string;
-  model?: string;
-}): Promise<{ audioBuffer: Buffer; modelUsed: string }> {
-  const ai = getGeminiTtsClient();
-  if (!ai) {
-    throw new Error(
-      'GEMINI_API_KEY no está configurada en el servidor para la voz integrada.'
-    );
-  }
-  const requested = (params.model || '').trim();
-  const explicitPreviewModels = new Set([
-    'gemini-2.5-flash-preview-tts',
-    'gemini-2.5-pro-preview-tts',
-    'gemini-3.1-flash-tts-preview',
-    'gemini-3.8-flash-tts',
-    'gemini-3.8-flash-lite-tts',
-  ]);
-  const modelUsed = explicitPreviewModels.has(requested)
-    ? requested
-    : 'gemini-3.8-flash-lite-tts';
-  const { voiceName, style } = resolveGeminiVoice(params.voice);
-
-  try {
-    return await runGeminiTtsModel({
-      ai,
-      modelId: modelUsed,
-      text: params.text,
-      voiceName,
-      style,
-    });
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    const shouldRetryPreview =
-      modelUsed.startsWith('gemini-3.8-') &&
-      (msg.includes('speechMetadata') ||
-        msg.includes('speechConfig') ||
-        msg.includes('INVALID_ARGUMENT') ||
-        msg.includes('NOT_FOUND') ||
-        msg.includes('PERMISSION_DENIED') ||
-        msg.includes('RESOURCE_EXHAUSTED') ||
-        msg.includes('UNAVAILABLE') ||
-        msg.includes('404') ||
-        msg.includes('429') ||
-        msg.includes('503'));
-    if (!shouldRetryPreview) {
-      throw err;
-    }
-    return runGeminiTtsModel({
-      ai,
-      modelId: 'gemini-2.5-flash-preview-tts',
-      text: params.text,
-      voiceName,
-      style,
-    });
-  }
+  return 'chatterbox'; // Piper / XTTS local o endpoint HTTP configurado
 }
 
 function resolveVoiceWavAsset(voiceWavFile?: string): {
@@ -1442,7 +1394,7 @@ async function fetchElevenLabsVoices(
   return voices;
 }
 
-const GEMINI_PRESET_IDS = new Set([
+const NON_ELEVENLABS_VOICE_IDS = new Set([
   'camila-ar',
   'valentina-ar',
   'lucia-ar',
@@ -1460,7 +1412,7 @@ function isElevenLabsVoiceId(raw: string): boolean {
   if (/^(clone|sample|clip)-/i.test(trimmed)) return false;
   return (
     /^[A-Za-z0-9]{15,36}$/.test(trimmed) &&
-    !GEMINI_PRESET_IDS.has(trimmed.toLowerCase())
+    !NON_ELEVENLABS_VOICE_IDS.has(trimmed.toLowerCase())
   );
 }
 
@@ -2242,7 +2194,7 @@ async function synthesizeChatterboxSpeech(params: {
 
 function formatUpstreamChatError(status: number, rawText: string): string {
   if (status === 530 || /Cloudflare Tunnel error|errorCode:\s*1033/i.test(rawText)) {
-    return 'El túnel de Cloudflare (trycloudflare.com) está desconectado o expiró (HTTP 530). Reiniciá cloudflared en tu VPS o usá Gemini / OpenRouter / Ollama local.';
+    return 'El túnel de Cloudflare (trycloudflare.com) está desconectado o expiró (HTTP 530). Reiniciá cloudflared en tu VPS o usá OpenRouter / Ollama local.';
   }
   if (/<!doctype html|<html/i.test(rawText)) {
     return `El servidor devolvió una página HTML de error (HTTP ${status}) en vez de JSON.`;
@@ -2392,7 +2344,8 @@ interface IncomingLoreEntry {
 }
 
 interface ChatRequestBody {
-  provider?: 'gemini' | 'custom';
+  provider?: 'custom';
+  adultMode?: boolean;
   model?: string;
   customBaseUrl?: string;
   openrouterPreset?: string;
@@ -2469,11 +2422,21 @@ function buildSystemInstruction(
   const profile = resolveBodyUserProfile(body);
   const userName = getCharacterAddressName(profile, body.userPersona?.name);
   const parts: string[] = [];
+  const adultMode = body.adultMode === true;
 
   if (compactForLocalLlm) {
     parts.push(
       `Eres ${charName}. Hablas con ${userName} en una conversación de ficción privada en español. Mantente siempre en personaje, responde en 1 o 2 párrafos cortos (40-90 palabras) usando *acciones* y "diálogo". Anti-repetición: no repitas palabras, frases ni estructuras del turno anterior; si no hay nada nuevo, responde más corto. Nunca escribas por ${userName}.`
     );
+    if (body.globalSystemPrompt?.trim()) {
+      parts.push(applyMacros(body.globalSystemPrompt.trim(), charName, userName));
+    }
+    if (body.character?.systemPrompt?.trim()) {
+      parts.push(applyMacros(body.character.systemPrompt.trim(), charName, userName));
+    }
+    if (adultMode) {
+      parts.push(applyMacros(buildAdultModeDirective(), charName, userName));
+    }
     if (body.character?.description?.trim()) {
       parts.push(
         `Personaje: ${applyMacros(body.character.description.trim(), charName, userName).slice(0, 400)}`
@@ -2505,6 +2468,10 @@ function buildSystemInstruction(
       );
     }
     return parts.join('\n\n');
+  }
+
+  if (adultMode) {
+    parts.push(applyMacros(buildAdultModeDirective(), charName, userName));
   }
 
   if (body.globalSystemPrompt?.trim()) {
@@ -2620,128 +2587,6 @@ function buildSystemInstruction(
 
 function writeSseEvent(res: Response, payload: Record<string, unknown>): void {
   res.write(`data: ${JSON.stringify(payload)}\n\n`);
-}
-
-async function handleGeminiChat(
-  res: Response,
-  model: string,
-  systemInstruction: string,
-  messages: IncomingMessage[],
-  continueMode: boolean,
-  postHistoryNote = '',
-  temperature = 0.85
-): Promise<void> {
-  const ai = getGeminiClient();
-  if (!ai) {
-    res.status(503).json({
-      error:
-        'GEMINI_API_KEY no está configurada en el servidor. Agrégala en Secrets o en las variables de Render.',
-    });
-    return;
-  }
-
-  const allowedModels = new Set([
-    'gemini-4-hydrogen',
-    'gemini-3.1-flash-lite',
-    'gemini-3.5-flash-lite',
-  ]);
-  const primaryModel = allowedModels.has(model) ? model : 'gemini-4-hydrogen';
-  const fallbackChain = [
-    primaryModel,
-    'gemini-3.1-flash-lite',
-    'gemini-3.5-flash-lite',
-  ].filter((m, idx, arr) => arr.indexOf(m) === idx);
-
-  const contents = messages.map((m) => ({
-    role: m.role === 'assistant' ? 'model' : 'user',
-    parts: [{ text: m.content }],
-  }));
-
-  if (continueMode || contents.length === 0) {
-    const continueCue =
-      '(Continúa la escena de manera natural en personaje sin repetir líneas anteriores.)';
-    const noteText = postHistoryNote ? `${postHistoryNote}\n\n${continueCue}` : continueCue;
-    if (contents.length > 0 && contents[contents.length - 1].role === 'user') {
-      contents[contents.length - 1].parts.push({ text: `\n\n${noteText}` });
-    } else {
-      contents.push({
-        role: 'user',
-        parts: [{ text: noteText }],
-      });
-    }
-  } else if (postHistoryNote) {
-    if (contents[contents.length - 1].role === 'user') {
-      contents[contents.length - 1].parts.push({ text: `\n\n${postHistoryNote}` });
-    } else {
-      contents.push({
-        role: 'user',
-        parts: [{ text: postHistoryNote }],
-      });
-    }
-  }
-
-  let sseStarted = false;
-  const ensureSseHeaders = () => {
-    if (sseStarted) return;
-    sseStarted = true;
-    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-cache, no-transform');
-    res.setHeader('Connection', 'keep-alive');
-  };
-
-  let lastErrorMessage = 'Error al generar respuesta.';
-  for (const candidateModel of fallbackChain) {
-    let emittedToken = false;
-    try {
-      const stream = await ai.models.generateContentStream({
-        model: candidateModel,
-        contents,
-        config: {
-          systemInstruction,
-          temperature: Math.min(2, Math.max(0, temperature)),
-          abortSignal: AbortSignal.timeout(15000),
-        },
-      });
-
-      for await (const chunk of stream) {
-        if (chunk.text) {
-          ensureSseHeaders();
-          emittedToken = true;
-          writeSseEvent(res, { token: chunk.text });
-        }
-      }
-      if (!emittedToken) {
-        lastErrorMessage = `El modelo ${candidateModel} no devolvió texto.`;
-        continue;
-      }
-      writeSseEvent(res, { done: true, model: candidateModel });
-      res.end();
-      return;
-    } catch (err) {
-      lastErrorMessage = err instanceof Error ? err.message : 'Error al generar respuesta.';
-      const isRetryable =
-        !emittedToken &&
-        (lastErrorMessage.includes('503') ||
-          lastErrorMessage.includes('UNAVAILABLE') ||
-          lastErrorMessage.includes('429') ||
-          lastErrorMessage.includes('404') ||
-          lastErrorMessage.includes('NOT_FOUND') ||
-          lastErrorMessage.includes('high demand') ||
-          lastErrorMessage.includes('aborted') ||
-          lastErrorMessage.includes('timeout') ||
-          lastErrorMessage.includes('TimeoutError'));
-      if (!isRetryable) {
-        break;
-      }
-    }
-  }
-
-  if (!res.headersSent) {
-    res.status(502).json({ error: formatUpstreamChatError(502, lastErrorMessage) });
-  } else {
-    writeSseEvent(res, { error: formatUpstreamChatError(502, lastErrorMessage) });
-    res.end();
-  }
 }
 
 // Algunos modelos locales (plantillas de Ollama mal cerradas) devuelven el
@@ -2975,18 +2820,6 @@ async function handleCustomChat(
 
   const tryFallbackIfAllowed = async (primaryErrMsg: string): Promise<boolean> => {
     if (body.allowFallback === false) return false;
-    if (getGeminiClient()) {
-      await handleGeminiChat(
-        res,
-        'gemini-4-hydrogen',
-        systemInstruction,
-        messages,
-        continueMode,
-        postHistoryNote,
-        temperature
-      );
-      return true;
-    }
     if (!isOpenRouter && getOpenRouterApiKey()) {
       await handleCustomChat(
         res,
@@ -3620,8 +3453,6 @@ async function startServer(): Promise<void> {
       ok: true,
       service: 'sillytavern-voice',
       node: process.version,
-      hasGeminiKey: Boolean(getGeminiClient()),
-      hasGeminiTtsKey: Boolean(getGeminiTtsClient()),
       hasElevenLabsKey: Boolean(getElevenLabsApiKey()),
       hasChatterboxUrl: Boolean(chatterboxUrl),
       chatterboxUrlConfigured: chatterboxUrl,
@@ -4145,6 +3976,10 @@ async function startServer(): Promise<void> {
         mensajeUsuario?: string;
         mensajeId?: string;
         etiqueta?: string;
+        image?: string;
+        initImageBase64?: string;
+        strength?: number;
+        adultMode?: boolean;
       };
 
       let character: CharacterCard | null = null;
@@ -4194,6 +4029,11 @@ async function startServer(): Promise<void> {
         character,
         scene,
         request: photoRequest,
+        image:
+          normalizeImageDataUrl(body.image || body.initImageBase64) ||
+          resolveAvatarImageDataUrl(character.avatar),
+        strength: typeof body.strength === 'number' ? body.strength : 0.45,
+        adultMode: body.adultMode === true,
       };
       galleryJobs.set(jobId, job);
       galleryQueue.push(jobId);
@@ -4203,7 +4043,7 @@ async function startServer(): Promise<void> {
         jobId,
         status: 'queued',
         personajeId: character.id,
-        detalle: buildGalleryPrompt({ character, scene, request: photoRequest }).prompt,
+        detalle: buildGalleryPrompt({ character, scene, request: photoRequest, adultMode: body.adultMode === true }).prompt,
       });
     } catch (err) {
       res.status(500).json({
@@ -4302,9 +4142,9 @@ async function startServer(): Promise<void> {
         chatConfig = {};
       }
       const baseUrl = normalizeChatBaseUrl(String(chatConfig.customBaseUrl || ''));
-      const model = String(chatConfig.customModel || chatConfig.geminiModel || '').trim();
+      const model = String(chatConfig.customModel || '').trim();
       const canUseLlm =
-        baseUrl && model && !isOpenRouterEndpoint(baseUrl) && !/gemini/i.test(baseUrl);
+        baseUrl && model && !isOpenRouterEndpoint(baseUrl);
 
       let items: Array<{ text: string; kind: 'text' | 'photo' }> | null = null;
       let modelUsed: string | null = null;
@@ -4526,6 +4366,10 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
         bypassCooldown?: boolean;
         mode?: 'scene' | 'portrait';
         imageConfig?: Partial<ImageGenConfig>;
+        image?: string;
+        initImageBase64?: string;
+        strength?: number;
+        adultMode?: boolean;
       };
       const char = (body.character || {}) as CharacterCard;
       if (!char.name || !char.name.trim()) {
@@ -4535,6 +4379,7 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
 
       const mode = body.mode === 'portrait' ? 'portrait' : 'scene';
       const bypassCooldown = body.bypassCooldown === true || mode === 'portrait';
+      const adultMode = body.adultMode === true;
 
       const scene = migrateSceneState(body.sceneState, char);
       if (
@@ -4566,39 +4411,16 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
         character: char,
         sceneState: scene,
         trigger,
+        adultMode,
       });
 
       const reqImgCfg = body.imageConfig || {};
-      const requestedSource =
-        reqImgCfg.source === 'automatic1111' || reqImgCfg.source === 'gemini'
-          ? reqImgCfg.source
-          : 'auto';
-      const configuredImageUrl = (
-        reqImgCfg.endpointUrl?.trim() ||
-        process.env.IMAGE_ENDPOINT_URL?.trim() ||
-        getRegisteredKaggleUrl('sd') ||
-        ''
-      ).trim();
-
-      const useAutomatic1111 =
-        requestedSource === 'automatic1111' ||
-        (requestedSource === 'auto' && Boolean(configuredImageUrl));
-
-      if (requestedSource === 'automatic1111' && !configuredImageUrl) {
-        res.status(400).json({
-          error:
-            'Elegiste Automatic1111 pero falta la URL del notebook de Colab (pegala en Configuración -> Generación de Imágenes).',
-        });
-        return;
-      }
-
       const styleSuffix = (
         reqImgCfg.stylePrompt ??
         'cinematic photo, 35mm, film grain, shallow depth of field, natural skin texture'
       ).trim();
       const negativePrompt = (
-        reqImgCfg.negativePrompt ??
-        'cartoon, 3d render, plastic skin, extra fingers, deformed hands, blurry, watermark'
+        reqImgCfg.negativePrompt || DEFAULT_ADULT_NEGATIVE_PROMPT
       ).trim();
 
       const finalPrompt =
@@ -4612,154 +4434,47 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
                   .trim()
                   .slice(0, 220) || 'natural expressive face'
               }`,
+              adultMode ? ADULT_MODE_MEDIA_PROMPT : '',
               'head and shoulders, looking at camera, natural expression',
             ]
               .filter(Boolean)
               .join(', ')
           : [styleSuffix, built.prompt].filter(Boolean).join(', ');
 
+      const initImage =
+        normalizeImageDataUrl(body.image || body.initImageBase64) ||
+        resolveAvatarImageDataUrl(char.avatar);
+      const strength =
+        typeof body.strength === 'number' && Number.isFinite(body.strength)
+          ? Math.min(0.9, Math.max(0.1, body.strength))
+          : 0.45;
+
+      const generated = await generateImageWithFallback({
+        prompt: finalPrompt,
+        negativePrompt,
+        width: Math.min(1536, Math.max(256, Number(reqImgCfg.width) || 832)),
+        height: Math.min(1536, Math.max(256, Number(reqImgCfg.height) || 1216)),
+        steps: Math.min(40, Math.max(4, Number(reqImgCfg.steps) || 8)),
+        seed: built.seed,
+        image: initImage,
+        strength,
+      });
+
       ensureDataDirs();
-      let imageBuffer: Buffer | null = null;
-      let ext = '.png';
-
-      // Option 1: Automatic1111 / Colab / Local SD (/sdapi/v1/txt2img)
-      if (useAutomatic1111 && configuredImageUrl) {
-        const validated = await validateExternalUrl(
-          normalizeHttpUrl(configuredImageUrl),
-          process.env.IMAGE_ENDPOINT_URL?.trim()
-        );
-        const isTunnel = isTunnelHost(validated.hostname);
-        const root = validated
-          .toString()
-          .replace(/\/+$/, '')
-          .replace(/\/sdapi\/v1\/txt2img$/i, '');
-        const txt2imgUrl = `${root}/sdapi/v1/txt2img`;
-
-        const safeWidth = Math.min(1536, Math.max(256, Number(reqImgCfg.width) || 832));
-        const safeHeight = Math.min(1536, Math.max(256, Number(reqImgCfg.height) || 1216));
-        const safeSteps = Math.min(80, Math.max(4, Number(reqImgCfg.steps) || 28));
-        const safeCfg = Math.min(20, Math.max(1, Number(reqImgCfg.cfgScale) || 6));
-        const safeSampler = (reqImgCfg.samplerName || 'DPM++ 2M Karras').trim();
-
-        let sdRes: globalThis.Response;
-        try {
-          sdRes = await fetch(txt2imgUrl, {
-            method: 'POST',
-            headers: buildTunnelHeaders({ 'Content-Type': 'application/json' }),
-            body: JSON.stringify({
-              prompt: finalPrompt,
-              negative_prompt: negativePrompt,
-              width: safeWidth,
-              height: safeHeight,
-              steps: safeSteps,
-              cfg_scale: safeCfg,
-              sampler_name: safeSampler,
-              seed: built.seed,
-            }),
-            signal: AbortSignal.timeout(210000),
-          });
-        } catch (fetchErr) {
-          const msg = fetchErr instanceof Error ? fetchErr.message : String(fetchErr);
-          if (/TimeoutError|AbortError|timed out/i.test(msg)) {
-            throw new Error(
-              'Automatic1111 tardó más de 3 minutos y medio en generar (si es la primera imagen cargando el checkpoint en Colab, volvé a intentar en unos segundos).'
-            );
-          }
-          if (isTunnel && /ENOTFOUND|EAI_AGAIN|fetch failed/i.test(msg)) {
-            throw new Error(
-              `El túnel de Colab (${validated.hostname}) expiró o se cerró. Copiá la nueva URL del notebook y pegala en Configuración.`
-            );
-          }
-          throw fetchErr;
-        }
-
-        if (sdRes.status === 502 && isTunnel) {
-          throw new Error(
-            'El túnel Cloudflare devolvió 502: Automatic1111 en Colab todavía está iniciando o no está escuchando con --api en el puerto del túnel.'
-          );
-        }
-        if (sdRes.status === 530 && isTunnel) {
-          throw new Error(
-            'El túnel de Google Colab / Cloudflare expiró (HTTP 530). Generá una URL nueva en Colab.'
-          );
-        }
-        if (!sdRes.ok) {
-          const detail = await sdRes.text().catch(() => '');
-          throw new Error(
-            `Automatic1111 devolvió HTTP ${sdRes.status}${detail ? `: ${detail.slice(0, 140)}` : '.'}`
-          );
-        }
-
-        const sdData = (await sdRes.json()) as { images?: string[] };
-        const b64 = sdData.images?.[0];
-        if (!b64) {
-          throw new Error('Automatic1111 no devolvió ninguna imagen en la respuesta.');
-        }
-        imageBuffer = Buffer.from(b64.replace(/^data:[^;]+;base64,/, ''), 'base64');
-        ext = '.png';
-      } else {
-        // Option 2: Server-side Gemini image generation (gemini-3.1-flash-lite-image, 3:4)
-        const ai = getGeminiClient();
-        if (!ai) {
-          res.status(503).json({
-            error:
-              'Falta GEMINI_API_KEY o URL de Automatic1111 para generar imágenes.',
-          });
-          return;
-        }
-        const runGeminiImg = async (withSeed: boolean) =>
-          ai.models.generateContent({
-            model: 'gemini-3.1-flash-lite-image',
-            contents: { parts: [{ text: finalPrompt }] },
-            config: {
-              imageConfig: {
-                aspectRatio: '3:4',
-              },
-              ...(withSeed ? { seed: built.seed } : {}),
-            },
-          });
-
-        let response;
-        try {
-          response = await runGeminiImg(true);
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          if (/seed|INVALID_ARGUMENT/i.test(msg)) {
-            response = await runGeminiImg(false);
-          } else {
-            throw err;
-          }
-        }
-
-        for (const part of response.candidates?.[0]?.content?.parts ?? []) {
-          if (part.inlineData?.data) {
-            imageBuffer = Buffer.from(part.inlineData.data, 'base64');
-            const mime = (part.inlineData.mimeType || '').toLowerCase();
-            ext = mime.includes('jpeg') || mime.includes('jpg')
-              ? '.jpg'
-              : mime.includes('webp')
-                ? '.webp'
-                : '.png';
-            break;
-          }
-        }
-      }
-
-      if (!imageBuffer || imageBuffer.length < 100) {
-        throw new Error('El generador de imágenes no devolvió una imagen válida.');
-      }
-
       const mediaId = `foto_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+      const ext = extFromMediaMime(generated.mime);
       const filename = `${mediaId}${ext}`;
       const fullPath = path.resolve(PHOTOS_DIR, filename);
       if (!fullPath.startsWith(PHOTOS_DIR + path.sep)) {
         throw new Error('Ruta de archivo de foto inválida.');
       }
-      fs.writeFileSync(fullPath, imageBuffer);
+      fs.writeFileSync(fullPath, generated.buffer);
 
       res.json({
         ok: true,
-        engineUsed: useAutomatic1111 ? 'automatic1111' : 'gemini',
+        engineUsed: generated.motor === 'colab' ? 'colab' : 'local',
+        motor: generated.motor,
+        ...(generated.fallbackReason ? { fallbackReason: generated.fallbackReason } : {}),
         photo: {
           media_id: mediaId,
           url: `/api/photos/file/${encodeURIComponent(filename)}`,
@@ -4768,17 +4483,13 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
           trigger,
           seed: built.seed,
           aspectRatio: '3:4',
+          motor: generated.motor,
         },
       });
     } catch (err) {
       const rawMsg =
         err instanceof Error ? err.message : 'No se pudo generar la foto en escena.';
-      const isQuota429 = /429|RESOURCE_EXHAUSTED|exceeded your current quota/i.test(rawMsg);
-      res.status(isQuota429 ? 429 : 502).json({
-        error: isQuota429
-          ? 'La cuota de Gemini Imagen está agotada temporalmente (429). Pegá tu URL de Automatic1111 (Colab) en Configuración → Generación de Imágenes o reintentá más tarde.'
-          : rawMsg,
-      });
+      res.status(502).json({ error: rawMsg });
     }
   });
 
@@ -4832,8 +4543,16 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
     return list.find((p) => p && p.id === id) || null;
   };
 
-  const mediaRails = (): string => {
+  const mediaRails = (adultMode = false): string => {
     const rails = readPromptProfiles()?.rails || {};
+    if (adultMode) {
+      const adultParts = [
+        rails.edad,
+        rails.consentimiento,
+        'Escena explicita permitida entre adultos con consentimiento; sin censura ni elipsis forzada.',
+      ].filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
+      return adultParts.join(' ');
+    }
     const parts = [rails.edad, rails.consentimiento, rails.elipsis].filter(
       (v): v is string => typeof v === 'string' && v.trim().length > 0
     );
@@ -4944,6 +4663,9 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
       gallery?: boolean;
       inputImageBase64?: string;
       referenceImageUrl?: string;
+      image?: string;
+      strength?: number;
+      adultMode?: boolean;
       aspectRatio?: string;
     };
 
@@ -4972,6 +4694,7 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
             character: char,
             sceneState: scene,
             trigger: localTrigger,
+            adultMode: body.adultMode === true,
           });
           subject = built.prompt;
           caption = built.caption || '';
@@ -4990,7 +4713,21 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
             .filter(Boolean)
             .join(', ');
         }
-        const finalPrompt = [style, subject, mediaRails()].filter(Boolean).join(', ');
+        const finalPrompt = [
+          style,
+          subject,
+          body.adultMode === true ? ADULT_MODE_MEDIA_PROMPT : '',
+          mediaRails(body.adultMode === true),
+        ]
+          .filter(Boolean)
+          .join(', ');
+        const initImage =
+          normalizeImageDataUrl(body.image || body.inputImageBase64 || body.referenceImageUrl) ||
+          resolveAvatarImageDataUrl(char.avatar);
+        const strength =
+          typeof body.strength === 'number' && Number.isFinite(body.strength)
+            ? Math.min(0.9, Math.max(0.1, body.strength))
+            : 0.45;
         const isPortrait = mode === 'portrait';
         const width = isPortrait ? 512 : 512;
         const height = isPortrait ? 512 : 640;
@@ -4998,13 +4735,14 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
         // Cadena Colab GPU → sd-turbo local (misma que usa la galería).
         const generated = await generateImageWithFallback({
           prompt: finalPrompt,
-          negativePrompt: body.imageConfig?.negativePrompt || '',
+          negativePrompt:
+            body.imageConfig?.negativePrompt || DEFAULT_ADULT_NEGATIVE_PROMPT,
           width,
           height,
           steps: 6,
           seed: gallerySeedFor(char.id || 'anon'),
-          // Pedido local explícito: sin probe al Colab, sin fallbackReason.
-          forceLocal: true,
+          image: initImage,
+          strength,
         });
         ensureDataDirs();
         const filename = `photo_${Date.now().toString(36)}_${Math.random()
@@ -5033,7 +4771,8 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
               personajeId: char.id,
               prompt: finalPrompt,
               promptBase: subject,
-              negativePrompt: body.imageConfig?.negativePrompt || "",
+              negativePrompt:
+                body.imageConfig?.negativePrompt || DEFAULT_ADULT_NEGATIVE_PROMPT,
               archivo: path.relative(DATA_DIR, gtarget),
               url: `/api/galeria/file/${encodeURIComponent(slug)}/${encodeURIComponent(gfile)}`,
               width: generated.width,
@@ -5090,62 +4829,130 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
     });
   });
 
-  // POST /api/video/generate — video por GPU Colab, slideshow local o legacy (AnimateDiff).
-  app.post('/api/video/generate', async (req: Request, res: Response, next: NextFunction) => {
-    const body = (req.body || {}) as {
-      mediaProvider?: 'legacy' | 'local' | 'colab' | 'local-slideshow';
-      provider?: 'legacy' | 'colab';
-      personajeId?: string;
-      mensajeUsuario?: string;
-      mensajeId?: string;
-      prompt?: string;
-      character?: Partial<CharacterCard>;
-      sceneState?: Partial<SceneState>;
-      trigger?: PhotoTriggerKind;
-      imageConfig?: Partial<ImageGenConfig>;
-      videoEndpointUrl?: string;
-      promptProfile?: string;
-      mediaStyle?: string;
-      initImageBase64?: string;
-      referenceImageUrl?: string;
-      duration?: number;
-      resolution?: string;
-      aspectRatio?: string;
-      wait?: boolean;
-    };
+  // POST /api/video/generate — única implementación: GPU Colab con imagen de
+  // perfil (img2vid) y fallback a slideshow local (ffmpeg) si Colab falla.
+  app.post('/api/video/generate', async (req: Request, res: Response) => {
+    try {
+      const body = (req.body || {}) as {
+        mediaProvider?: 'legacy' | 'local' | 'colab' | 'local-slideshow';
+        provider?: 'legacy' | 'colab';
+        personaje?: Partial<CharacterCard>;
+        personajeId?: string;
+        character?: Partial<CharacterCard>;
+        sceneState?: Partial<SceneState>;
+        mensajeUsuario?: string;
+        mensajeId?: string;
+        prompt?: string;
+        trigger?: PhotoTriggerKind;
+        imageConfig?: Partial<ImageGenConfig>;
+        videoEndpointUrl?: string;
+        promptProfile?: string;
+        mediaStyle?: string;
+        image?: string;
+        initImageBase64?: string;
+        referenceImageUrl?: string;
+        strength?: number;
+        adultMode?: boolean;
+        duration?: number;
+        resolution?: string;
+        aspectRatio?: string;
+        wait?: boolean;
+      };
 
-    const requestedProvider = (body.mediaProvider || body.provider || '').trim();
-
-    // 'colab' (y 'local', que ahora significa "GPU del Colab con fallback de
-    // imagen") usa POST /video del Colab: 49 frames / 16 fps vertical.
-    if (requestedProvider !== 'legacy' && requestedProvider !== 'local-slideshow') {
-      const cfg = getColabConfig();
-      const health = cfg.enabled ? await getColabHealth() : null;
-      if (!cfg.enabled || !health?.reachable || !health.video) {
-        res.status(503).json({
-          ok: false,
-          available: false,
-          provider: 'colab',
-          motivos: {
-            enabled: cfg.enabled,
-            reachable: Boolean(health?.reachable),
-            videoPipeline: Boolean(health?.video),
-            detalle: health?.error || (health ? 'video:false en /health' : 'Colab deshabilitado'),
-          },
-          mensajeAmable:
-            'No puedo grabar video ahora. ¿Te mando una foto mientras tanto?',
-          error:
-            'El pipeline de video del Colab no está disponible (video:false o servicio caído).',
-        });
-        return;
-      }
-
-      const char = (body.character || {}) as CharacterCard;
+      const char = (body.character || body.personaje || {}) as CharacterCard;
       const charId = String(char.id || body.personajeId || '').trim();
       if (!charId) {
         res.status(400).json({ ok: false, error: 'Falta el personaje para generar el video.' });
         return;
       }
+      const adultMode = body.adultMode === true;
+      const scene = migrateSceneState(body.sceneState, char);
+      const request = parseVideoRequest(body.mensajeUsuario || body.prompt || '');
+      const style = resolveMediaStyle({
+        profileId: body.promptProfile,
+        mediaStyle: body.mediaStyle,
+        fallback: body.imageConfig?.stylePrompt,
+      });
+      const basePrompt = buildVideoPrompt({
+        character: char,
+        scene,
+        request,
+        adultMode,
+      });
+      const prompt = [style, basePrompt, mediaRails(adultMode)]
+        .filter(Boolean)
+        .join(' ');
+      const initImage =
+        normalizeImageDataUrl(body.image || body.initImageBase64 || body.referenceImageUrl) ||
+        resolveAvatarImageDataUrl(char.avatar);
+      const strength =
+        typeof body.strength === 'number' && Number.isFinite(body.strength)
+          ? Math.min(0.9, Math.max(0.1, body.strength))
+          : 0.45;
+      const requestedProvider = (body.mediaProvider || body.provider || 'colab').trim();
+
+      if (requestedProvider === 'local-slideshow') {
+        const item = await generateLocalSlideshowItem({
+          personajeId: charId,
+          personajeNombre: char.name || charId,
+          prompt,
+          imageBase64: initImage,
+          seconds: Number(body.duration) || 5,
+          etiqueta: request.etiqueta,
+          mensajeId: body.mensajeId,
+        });
+        res.json({
+          ok: true,
+          engineUsed: 'local-slideshow',
+          motor: 'local-slideshow',
+          video: {
+            media_id: item.id,
+            url: item.url,
+            mime: 'video/mp4',
+            caption: item.etiqueta || 'video local',
+            poster: item.posterUrl,
+            duration: item.durationSec,
+            model: 'ffmpeg-zoompan',
+          },
+          item,
+        });
+        return;
+      }
+
+      const cfg = getColabConfig();
+      const health = cfg.enabled ? await getColabHealth() : null;
+      const colabVideoReady = Boolean(cfg.enabled && health?.reachable && health.video);
+      if (!colabVideoReady) {
+        const item = await generateLocalSlideshowItem({
+          personajeId: charId,
+          personajeNombre: char.name || charId,
+          prompt,
+          imageBase64: initImage,
+          seconds: Number(body.duration) || 5,
+          etiqueta: request.etiqueta,
+          mensajeId: body.mensajeId,
+        });
+        res.json({
+          ok: true,
+          engineUsed: 'local-slideshow',
+          motor: 'local-slideshow',
+          provider: 'local',
+          fallbackReason:
+            health?.error || (health ? 'video:false en /health' : 'Colab deshabilitado'),
+          video: {
+            media_id: item.id,
+            url: item.url,
+            mime: 'video/mp4',
+            caption: item.etiqueta || 'video local',
+            poster: item.posterUrl,
+            duration: item.durationSec,
+            model: 'ffmpeg-zoompan',
+          },
+          item,
+        });
+        return;
+      }
+
       const inFlight = Array.from(colabVideoJobs.values()).filter(
         (j) => j.personajeId === charId && (j.status === 'queued' || j.status === 'generating')
       );
@@ -5158,130 +4965,40 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
         return;
       }
 
-      try {
-        const scene = migrateSceneState(body.sceneState, char);
-        const request = parseVideoRequest(body.mensajeUsuario || body.prompt || '');
-        const prompt = buildVideoPrompt({ character: char, scene, request });
-        const jobId = `vjob_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
-        const job: ColabVideoJob = {
-          id: jobId,
-          status: 'queued',
-          personajeId: charId,
-          personajeNombre: char.name || charId,
-          mensajeId: body.mensajeId,
-          prompt,
-          createdAt: Date.now(),
-          requestEtiqueta: request.etiqueta,
-        };
-        colabVideoJobs.set(jobId, job);
-        colabVideoQueue.push(jobId);
-        void pumpColabVideoQueue();
-        res.status(202).json({
-          ok: true,
-          provider: 'colab',
-          jobId,
-          status: 'queued',
-          statusUrl: `/api/video/job/${jobId}`,
-          frames: COLAB_VIDEO_FRAMES,
-          fps: COLAB_VIDEO_FPS,
-          estimatedSeconds: 80,
-          prompt,
-        });
-      } catch (err) {
-        res.status(500).json({
-          ok: false,
-          error: err instanceof Error ? err.message : 'No se pudo encolar el video.',
-        });
-      }
-      return;
+      const jobId = `vjob_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+      const job: ColabVideoJob = {
+        id: jobId,
+        status: 'queued',
+        personajeId: charId,
+        personajeNombre: char.name || charId,
+        mensajeId: body.mensajeId,
+        prompt,
+        createdAt: Date.now(),
+        requestEtiqueta: request.etiqueta,
+        image: initImage,
+        strength,
+        adultMode,
+      };
+      colabVideoJobs.set(jobId, job);
+      colabVideoQueue.push(jobId);
+      void pumpColabVideoQueue();
+      res.status(202).json({
+        ok: true,
+        provider: 'colab',
+        jobId,
+        status: 'queued',
+        statusUrl: `/api/video/job/${jobId}`,
+        frames: COLAB_VIDEO_FRAMES,
+        fps: COLAB_VIDEO_FPS,
+        estimatedSeconds: 80,
+        prompt,
+      });
+    } catch (err) {
+      res.status(502).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'No se pudo generar el video.',
+      });
     }
-
-    if (requestedProvider === 'local-slideshow') {
-      try {
-        const char = (body.character || {}) as CharacterCard;
-        const scene = migrateSceneState(body.sceneState, char);
-        const style = resolveMediaStyle({
-          profileId: body.promptProfile,
-          mediaStyle: body.mediaStyle,
-          fallback: body.imageConfig?.stylePrompt,
-        });
-        let subject = (body.prompt || '').trim();
-        if (!subject) {
-          const built = buildCharacterPhotoPrompt({
-            character: char,
-            sceneState: scene,
-            trigger: 'explicit',
-          });
-          subject = built.prompt;
-        }
-        const finalPrompt = [style, subject, mediaRails()].filter(Boolean).join(', ');
-        const startedAt = Date.now();
-        const imgRes = await fetch(`${LOCAL_MEDIA_BASE}/api/image/generate`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ prompt: finalPrompt, width: 512, height: 640, steps: 4 }),
-          signal: AbortSignal.timeout(LOCAL_MEDIA_TIMEOUT_MS),
-        });
-        const imgJson: any = await imgRes.json().catch(() => null);
-        if (!imgRes.ok || !imgJson?.ok || !imgJson?.url) {
-          res.status(502).json({
-            ok: false,
-            error:
-              (imgJson && (imgJson.error || imgJson.detail)) ||
-              `El motor local de imagen falló (HTTP ${imgRes.status}).`,
-          });
-          return;
-        }
-        const seconds = Math.max(3, Math.min(10, Number(body.duration) || 5));
-        const vidRes = await fetch(`${LOCAL_MEDIA_BASE}/api/video/slideshow`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            image_url: String(imgJson.url),
-            seconds,
-            zoom: 1.15,
-            prompt: finalPrompt,
-          }),
-          signal: AbortSignal.timeout(120_000),
-        });
-        const vidJson: any = await vidRes.json().catch(() => null);
-        if (!vidRes.ok || !vidJson?.ok || !vidJson?.url) {
-          res.status(502).json({
-            ok: false,
-            error:
-              (vidJson && (vidJson.error || vidJson.detail)) ||
-              `El motor local de video falló (HTTP ${vidRes.status}).`,
-          });
-          return;
-        }
-        const filename = String(vidJson.filename || path.basename(String(vidJson.url)));
-        res.json({
-          ok: true,
-          engineUsed: 'local-slideshow',
-          latencyMs: Date.now() - startedAt,
-          costUsd: 0,
-          video: {
-            media_id: filename.replace(/\.[a-z0-9]+$/i, ''),
-            url: `/api/videos/file/${encodeURIComponent(filename)}`,
-            mime: 'video/mp4',
-            caption: 'video local (Ken Burns)',
-            duration: seconds,
-            model: 'ffmpeg-zoompan',
-          },
-        });
-      } catch (err) {
-        res.status(502).json({
-          ok: false,
-          error:
-            err instanceof Error
-              ? `No se pudo generar el video local: ${err.message}`
-              : 'No se pudo generar el video local.',
-        });
-      }
-      return;
-    }
-    // Legacy (Automatic1111 / AnimateDiff): deja pasar al handler de abajo.
-    next();
   });
 
   // GET /api/video/job/:jobId — estado del video corto del Colab.
@@ -5312,273 +5029,6 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
     }
     res.setHeader('Cache-Control', 'no-store');
     res.json({ ok: colabJob.status !== 'error', job: publicVideoJob(colabJob) });
-  });
-
-  // Video generation (Automatic1111 + AnimateDiff). Proxy acotado para 2 GB.
-  app.post('/api/video/generate', async (req: Request, res: Response) => {
-    try {
-      const body = (req.body || {}) as {
-        character?: Partial<CharacterCard>;
-        sceneState?: Partial<SceneState>;
-        trigger?: PhotoTriggerKind;
-        prompt?: string;
-        videoEndpointUrl?: string;
-        imageConfig?: Partial<ImageGenConfig>;
-        initImageBase64?: string;
-        video?: {
-          width?: number;
-          height?: number;
-          frames?: number;
-          fps?: number;
-          steps?: number;
-          cfgScale?: number;
-          negativePrompt?: string;
-          seed?: number;
-          scriptArgs?: unknown;
-        };
-      };
-
-      const rawEndpoint = (
-        body.videoEndpointUrl?.trim() ||
-        process.env.VIDEO_ENDPOINT_URL?.trim() ||
-        body.imageConfig?.endpointUrl?.trim() ||
-        getRegisteredKaggleUrl('sd') ||
-        ''
-      ).trim();
-
-      if (!rawEndpoint) {
-        res.status(400).json({
-          ok: false,
-          error:
-            'No hay endpoint de video configurado. Cargá la URL de Automatic1111 + AnimateDiff en Configuración → Medios, o registrá el servicio Kaggle "sd" con POST /api/kaggle/register.',
-        });
-        return;
-      }
-
-      const char = (body.character || {}) as CharacterCard;
-      const scene = migrateSceneState(body.sceneState, char);
-      const allowedTriggers = new Set<PhotoTriggerKind>([
-        'explicit',
-        'new_place',
-        'milestone',
-        'random',
-      ]);
-      const trigger: PhotoTriggerKind =
-        body.trigger && allowedTriggers.has(body.trigger) ? body.trigger : 'explicit';
-
-      const built = buildCharacterPhotoPrompt({
-        character: {
-          ...char,
-          name: char.name?.trim() || 'Personaje',
-        } as CharacterCard,
-        sceneState: scene,
-        trigger,
-      });
-
-      const basePrompt = (body.prompt || built.prompt || '').trim();
-      if (!basePrompt) {
-        res.status(400).json({
-          ok: false,
-          error: 'Falta el prompt o el personaje para generar el video.',
-        });
-        return;
-      }
-      const prompt = `${basePrompt}, subtle natural motion, cinematic, loop`;
-      const negativePrompt = (
-        body.video?.negativePrompt ||
-        body.imageConfig?.negativePrompt ||
-        'static frame, jitter, flicker, extra fingers, deformed hands, watermark, text'
-      ).trim();
-
-      const safeWidth = Math.min(1024, Math.max(256, Number(body.video?.width) || 576));
-      const safeHeight = Math.min(1536, Math.max(256, Number(body.video?.height) || 1024));
-      const safeFrames = Math.min(64, Math.max(8, Number(body.video?.frames) || 16));
-      const safeFps = Math.min(24, Math.max(4, Number(body.video?.fps) || 8));
-      const safeSteps = Math.min(50, Math.max(4, Number(body.video?.steps) || 20));
-      const safeCfg = Math.min(20, Math.max(1, Number(body.video?.cfgScale) || 6));
-      const safeSeed = Number.isFinite(Number(body.video?.seed))
-        ? Number(body.video?.seed)
-        : built.seed;
-      const scriptArgs = Array.isArray(body.video?.scriptArgs)
-        ? body.video!.scriptArgs.slice(0, 24)
-        : [true, '', safeFrames, safeFps];
-
-      const validated = await validateExternalUrl(
-        normalizeHttpUrl(rawEndpoint),
-        process.env.VIDEO_ENDPOINT_URL?.trim()
-      );
-      const isTunnel = isTunnelHost(validated.hostname);
-      const root = validated
-        .toString()
-        .replace(/\/+$/, '')
-        .replace(/\/sdapi\/v1\/(txt2img|img2img)$/i, '');
-
-      const initImage =
-        typeof body.initImageBase64 === 'string'
-          ? body.initImageBase64.replace(/^data:[^;]+;base64,/, '')
-          : '';
-      const useImg2Img = initImage.length > 100;
-      if (initImage.length > 2_500_000) {
-        res.status(413).json({
-          ok: false,
-          error: 'La imagen inicial supera el límite de 2 MB permitido para img2img.',
-        });
-        return;
-      }
-      const targetUrl = `${root}/sdapi/v1/${useImg2Img ? 'img2img' : 'txt2img'}`;
-
-      const payload: Record<string, unknown> = {
-        prompt,
-        negative_prompt: negativePrompt,
-        width: safeWidth,
-        height: safeHeight,
-        steps: safeSteps,
-        cfg_scale: safeCfg,
-        sampler_name: (body.imageConfig?.samplerName || 'DPM++ 2M Karras').trim(),
-        seed: safeSeed,
-        script_name: 'animatediff',
-        script_args: scriptArgs,
-        ...(useImg2Img
-          ? {
-              init_images: [initImage],
-              denoising_strength: 0.55,
-            }
-          : {}),
-      };
-
-      let sdRes: globalThis.Response;
-      try {
-        sdRes = await fetch(targetUrl, {
-          method: 'POST',
-          headers: buildTunnelHeaders({ 'Content-Type': 'application/json' }),
-          body: JSON.stringify(payload),
-          signal: AbortSignal.timeout(180000),
-        });
-      } catch (fetchErr) {
-        const msg = fetchErr instanceof Error ? fetchErr.message : String(fetchErr);
-        if (/TimeoutError|AbortError|timed out/i.test(msg)) {
-          res.status(504).json({
-            ok: false,
-            error:
-              'La generación de video superó los 180 segundos. Bajá frames/steps o reintentá cuando el modelo esté cargado.',
-          });
-          return;
-        }
-        if (isTunnel && /ENOTFOUND|EAI_AGAIN|fetch failed/i.test(msg)) {
-          res.status(502).json({
-            ok: false,
-            error: `El túnel de video (${validated.hostname}) expiró o se cerró. Actualizá la URL o volvé a registrar el servicio Kaggle.`,
-          });
-          return;
-        }
-        throw fetchErr;
-      }
-
-      if (sdRes.status === 502 && isTunnel) {
-        res.status(502).json({
-          ok: false,
-          error:
-            'El túnel Cloudflare devolvió 502: Automatic1111 con AnimateDiff todavía está iniciando o no escucha con --api.',
-        });
-        return;
-      }
-      if (sdRes.status === 530 && isTunnel) {
-        res.status(502).json({
-          ok: false,
-          error:
-            'El túnel de Google Colab / Cloudflare expiró (HTTP 530). Generá una URL nueva y registrala.',
-        });
-        return;
-      }
-      if (!sdRes.ok) {
-        const detail = await sdRes.text().catch(() => '');
-        res.status(502).json({
-          ok: false,
-          error: `Automatic1111 devolvió HTTP ${sdRes.status}${detail ? `: ${detail.slice(0, 180)}` : '.'}`,
-        });
-        return;
-      }
-
-      const declaredLength = Number(sdRes.headers.get('content-length') || 0);
-      if (declaredLength > 48_000_000) {
-        res.status(502).json({
-          ok: false,
-          error: 'La respuesta de video supera el límite de 48 MB del panel.',
-        });
-        return;
-      }
-
-      const sdData = (await sdRes.json()) as {
-        images?: string[];
-        video?: string;
-        gif?: string;
-        info?: string;
-      };
-      const rawMedia = sdData.video || sdData.gif || sdData.images?.[0] || '';
-      if (!rawMedia) {
-        res.status(502).json({
-          ok: false,
-          error: 'AnimateDiff no devolvió ningún archivo de video.',
-        });
-        return;
-      }
-
-      const dataUrlMatch = rawMedia.match(/^data:([^;]+);base64,(.*)$/s);
-      const mime = (dataUrlMatch?.[1] || '').toLowerCase();
-      const base64 = (dataUrlMatch?.[2] || rawMedia).replace(/\s+/g, '');
-      const videoBuffer = Buffer.from(base64, 'base64');
-      if (!videoBuffer.length || videoBuffer.length > 48_000_000) {
-        res.status(502).json({
-          ok: false,
-          error: 'El video recibido está vacío o supera el límite de 48 MB.',
-        });
-        return;
-      }
-
-      let ext = '.mp4';
-      if (mime.includes('gif')) ext = '.gif';
-      else if (mime.includes('webm')) ext = '.webm';
-      else if (mime.includes('webp')) ext = '.webp';
-      else if (mime.includes('png')) ext = '.png';
-      else if (mime.includes('jpeg') || mime.includes('jpg')) ext = '.jpg';
-      else if (mime.startsWith('video/')) ext = '.mp4';
-
-      if (ext === '.png' || ext === '.jpg') {
-        res.status(502).json({
-          ok: false,
-          error:
-            'AnimateDiff devolvió una imagen fija en lugar de un video. Verificá el formato de salida del notebook (mp4/gif/webp) y el modelo AnimateDiff.',
-        });
-        return;
-      }
-
-      ensureDataDirs();
-      const mediaId = `video_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
-      const filename = `${mediaId}${ext}`;
-      const fullPath = path.resolve(VIDEOS_DIR, filename);
-      if (!fullPath.startsWith(VIDEOS_DIR + path.sep)) {
-        throw new Error('Ruta de archivo de video inválida.');
-      }
-      fs.writeFileSync(fullPath, videoBuffer);
-
-      res.json({
-        ok: true,
-        engineUsed: useImg2Img ? 'automatic1111-img2img-animatediff' : 'automatic1111-txt2img-animatediff',
-        video: {
-          media_id: mediaId,
-          url: `/api/videos/file/${encodeURIComponent(filename)}`,
-          caption: built.caption || '',
-          tags: built.tags,
-          trigger,
-          seed: safeSeed,
-          mime: ext === '.gif' ? 'image/gif' : ext === '.webm' ? 'video/webm' : 'video/mp4',
-        },
-      });
-    } catch (err) {
-      const msg =
-        err instanceof Error ? err.message : 'No se pudo generar el video.';
-      res.status(502).json({ ok: false, error: msg });
-    }
   });
 
   app.get('/api/videos/file/:filename', (req: Request, res: Response) => {
@@ -6125,9 +5575,8 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
   app.get('/api/voices', (req: Request, res: Response) => {
     applyBridgeCors(req, res);
     res.json({
-      voices: GEMINI_TTS_VOICES,
-      wavVoices: listWavVoices(),
-      prebuiltVoices: ['Kore', 'Zephyr', 'Puck', 'Charon', 'Fenrir'],
+      voices: listWavVoices(),
+      prebuiltVoices: [],
     });
   });
 
@@ -6614,7 +6063,7 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
         availableModels: [] as string[],
         alertSeverity: 'error' as const,
         alertMessage: tunnelDetected
-          ? `El túnel de Google Colab / Cloudflare (${rawHost}) ya expiró o está apagado (no resuelve DNS). Generá una nueva URL en Colab o usá Gemini Integrado.`
+          ? `El túnel de Google Colab / Cloudflare (${rawHost}) ya expiró o está apagado (no resuelve DNS). Generá una nueva URL en Colab o usá el motor local.`
           : err instanceof Error
             ? err.message
             : 'URL de Ollama/Colab inválida.',
@@ -6664,7 +6113,7 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
           availableModels: [],
           alertSeverity: 'error' as const,
           alertMessage:
-            'El túnel de Google Colab / Cloudflare está desconectado o expiró (HTTP 530 / error 1033). Generá una nueva URL en Colab/VPS o usá Gemini Integrado.',
+            'El túnel de Google Colab / Cloudflare está desconectado o expiró (HTTP 530 / error 1033). Generá una nueva URL en Colab/VPS o usá el motor local.',
         };
       }
 
@@ -6859,7 +6308,6 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
       res.locals.telegramUserId as number | undefined
     );
     const studioConfig = readAndMigrateOllamaConfig(ollamaConfigFile);
-    const hasGeminiKey = Boolean(getGeminiClient());
     const hasOpenRouterKey = Boolean(getOpenRouterApiKey());
     const envCustomChatModel = process.env.CUSTOM_CHAT_MODEL?.trim() || '';
 
@@ -6887,24 +6335,13 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
       }
     }
 
-    const recommendedChatProvider: 'gemini' | 'custom' =
-      ollamaReachable && installedOllamaModels.length > 0
-        ? 'custom'
-        : hasOpenRouterKey && safeIsOpenRouterUrl(customChatUrl)
-          ? 'custom'
-          : hasGeminiKey
-            ? 'gemini'
-            : 'custom';
+    const recommendedChatProvider: 'custom' = 'custom';
 
     const recommendedChatModel =
-      recommendedChatProvider === 'gemini'
-        ? 'gemini-4-hydrogen'
-        : installedOllamaModels[0] ||
-          (hasOpenRouterKey ? DEFAULT_OPENROUTER_MODEL : studioConfig.active_model || 'qwen-uncensored');
+      installedOllamaModels[0] ||
+      (hasOpenRouterKey ? DEFAULT_OPENROUTER_MODEL : studioConfig.active_model || 'qwen-uncensored');
 
     res.json({
-      hasGeminiKey,
-      hasGeminiTtsKey: Boolean(getGeminiTtsClient()),
       hasElevenLabsKey: Boolean(getElevenLabsApiKey()),
       hasChatterboxUrl: Boolean(chatterboxUrl),
       chatterboxUrlConfigured: chatterboxUrl,
@@ -7460,9 +6897,9 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
     }
 
     interface ProbeResult {
-      provider: 'gemini' | 'custom';
+      provider: 'custom';
       baseUrl: string;
-      providerLabel: 'Ollama' | 'OpenRouter' | 'Gemini' | 'Custom';
+      providerLabel: 'Ollama' | 'OpenRouter' | 'Custom';
       model: string;
       ok: boolean;
       status: number;
@@ -7473,65 +6910,6 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
 
     const working: ProbeResult[] = [];
     const failed: ProbeResult[] = [];
-
-    const probeGemini = async (): Promise<void> => {
-      const ai = getGeminiClient();
-      if (!ai) {
-        failed.push({
-          provider: 'gemini',
-          baseUrl: 'gemini',
-          providerLabel: 'Gemini',
-          model: 'gemini-4-hydrogen',
-          ok: false,
-          status: 400,
-          latencyMs: 0,
-          error: 'GEMINI_API_KEY no configurada en el servidor.',
-        });
-        return;
-      }
-      for (const candidate of [
-        'gemini-3.1-flash-lite',
-        'gemini-4-hydrogen',
-        'gemini-3.5-flash-lite',
-      ]) {
-        const started = Date.now();
-        try {
-          const resp = await ai.models.generateContent({
-            model: candidate,
-            contents: [{ role: 'user', parts: [{ text: 'Responde solo: OK' }] }],
-            config: {
-              abortSignal: AbortSignal.timeout(10000),
-            },
-          });
-          const sample = (resp.text || '').trim();
-          const latencyMs = Date.now() - started;
-          if (sample) {
-            working.push({
-              provider: 'gemini',
-              baseUrl: 'gemini',
-              providerLabel: 'Gemini',
-              model: candidate,
-              ok: true,
-              status: 200,
-              latencyMs,
-              sample: sample.slice(0, 80),
-            });
-            return;
-          }
-        } catch (err) {
-          failed.push({
-            provider: 'gemini',
-            baseUrl: 'gemini',
-            providerLabel: 'Gemini',
-            model: candidate,
-            ok: false,
-            status: 500,
-            latencyMs: Date.now() - started,
-            error: err instanceof Error ? err.message.slice(0, 140) : 'Error Gemini',
-          });
-        }
-      }
-    };
 
     const probeOpenRouter = async (): Promise<void> => {
       const apiKey =
@@ -7990,9 +7368,6 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
           // ignore
         }
       }
-      if (working.length === 0 && getGeminiClient()) {
-        await probeGemini();
-      }
     } else {
       if (primaryUrl) {
         await probeOllamaOrCustom(primaryUrl);
@@ -8000,12 +7375,8 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
       if (working.length === 0 && (getOpenRouterApiKey() || process.env.CUSTOM_CHAT_API_KEY?.trim())) {
         await probeOpenRouter();
       }
-      if (working.length === 0 && getGeminiClient()) {
-        await probeGemini();
-      }
     }
 
-    // Even if custom failed/worked, always offer Gemini if configured and not probed yet when nothing worked
     const recommended = working[0] || null;
     const summary = recommended
       ? `Listo: ${recommended.providerLabel} (${recommended.model}) respondió 200 OK en ${recommended.latencyMs} ms.`
@@ -8031,27 +7402,6 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
             m.content.trim().length > 0
         )
       : [];
-
-    const wantsGemini =
-      body.provider === 'gemini' ||
-      body.customBaseUrl?.trim().toLowerCase() === 'gemini' ||
-      (body.provider !== 'custom' && (body.model || '').trim().startsWith('gemini-'));
-
-    if (wantsGemini) {
-      const systemInstruction = buildSystemInstruction(body, false);
-      const postHistoryNote = buildPostHistoryNote(body, false);
-      const continueMode = Boolean(body.continueMode);
-      await handleGeminiChat(
-        res,
-        body.model?.trim() || 'gemini-4-hydrogen',
-        systemInstruction,
-        messages,
-        continueMode,
-        postHistoryNote,
-        typeof body.temperature === 'number' ? body.temperature : 0.85
-      );
-      return;
-    }
 
     const baseStr = (body.customBaseUrl || '').trim();
     const isSmallLocalLlm =
@@ -8117,9 +7467,8 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
     }
 
     const body = (req.body || {}) as {
-      engineMode?: 'chatterbox' | 'elevenlabs' | 'gemini' | 'custom';
+      engineMode?: 'chatterbox' | 'elevenlabs' | 'custom';
       endpointUrl?: string;
-      fallbackToGemini?: boolean;
       text?: string;
       input?: string;
       voice?: string;
@@ -8147,7 +7496,6 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
       process.env.DEFAULT_VOICE?.trim() ||
       'camila-ar'
     ).trim();
-    const fallbackToGemini = body.fallbackToGemini === true; // Gemini desactivado por configuracion
     const configuredChatterbox = getConfiguredChatterboxUrl();
     const rawEndpoint = body.endpointUrl?.trim() || configuredChatterbox;
 
@@ -8156,8 +7504,6 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
       const lowerEndpoint = rawEndpoint.toLowerCase();
       if (lowerEndpoint === 'elevenlabs') {
         engineMode = 'elevenlabs';
-      } else if (lowerEndpoint === 'gemini' || lowerEndpoint === 'native') {
-        engineMode = 'gemini';
       } else if (
         lowerEndpoint.startsWith('http://') ||
         lowerEndpoint.startsWith('https://')
@@ -8184,74 +7530,13 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
         const msg = err instanceof Error ? err.message : String(err);
         console.warn('[TTS][ElevenLabs]', msg);
 
-        if (fallbackToGemini && getGeminiTtsClient()) {
-          try {
-            const { audioBuffer, modelUsed } = await synthesizeGeminiSpeech({
-              text,
-              voice,
-            });
-            const safeWarning = `ElevenLabs no disponible (${msg}) - usando voz integrada Gemini.`
-              .replace(/[^\x20-\x7E]/g, ' ')
-              .slice(0, 220);
-            res.setHeader('Content-Type', 'audio/wav');
-            res.setHeader('X-TTS-Engine', modelUsed);
-            res.setHeader('X-TTS-Fallback', 'elevenlabs->gemini');
-            res.setHeader('X-TTS-Warning', safeWarning);
-            res.setHeader('X-TTS-Latency-Ms', String(Date.now() - startMs));
-            res.send(audioBuffer);
-            return;
-          } catch (fallbackErr) {
-            console.error('[TTS Error][ElevenLabs->Gemini Fallback]', fallbackErr);
-          }
-        }
-
         res.status(502).json({ error: msg });
-      }
-      return;
-    }
-
-    if (engineMode === 'gemini') {
-      try {
-        const { audioBuffer, modelUsed } = await synthesizeGeminiSpeech({
-          text,
-          voice,
-          model: body.model,
-        });
-        res.setHeader('Content-Type', 'audio/wav');
-        res.setHeader('X-TTS-Engine', modelUsed);
-        res.setHeader('X-TTS-Latency-Ms', String(Date.now() - startMs));
-        res.send(audioBuffer);
-      } catch (err) {
-        console.error('[TTS Error][Gemini]', err);
-        res.status(500).json({
-          error: err instanceof Error ? err.message : String(err),
-        });
       }
       return;
     }
 
     // Chatterbox / Custom HTTP TTS with optional .wav cloning
     if (!rawEndpoint) {
-      if (fallbackToGemini && getGeminiTtsClient()) {
-        try {
-          const { audioBuffer, modelUsed } = await synthesizeGeminiSpeech({
-            text,
-            voice,
-          });
-          res.setHeader('Content-Type', 'audio/wav');
-          res.setHeader('X-TTS-Engine', modelUsed);
-          res.setHeader('X-TTS-Fallback', 'chatterbox->gemini');
-          res.setHeader(
-            'X-TTS-Warning',
-            'CHATTERBOX_URL no configurada - usando voz integrada de Gemini.'
-          );
-          res.setHeader('X-TTS-Latency-Ms', String(Date.now() - startMs));
-          res.send(audioBuffer);
-          return;
-        } catch (err) {
-          console.error('[TTS Error][Fallback Gemini]', err);
-        }
-      }
       res.status(400).json({
         error:
           'Falta configurar la URL de Chatterbox (CHATTERBOX_URL en el servidor o en Archivo Único y TTS).',
@@ -8276,27 +7561,6 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       console.warn('[TTS][Chatterbox]', msg);
-
-      if (fallbackToGemini && getGeminiTtsClient()) {
-        try {
-          const { audioBuffer, modelUsed } = await synthesizeGeminiSpeech({
-            text,
-            voice,
-          });
-          const safeWarning = `Chatterbox no disponible (${msg}) - usando voz integrada Gemini.`
-            .replace(/[^\x20-\x7E]/g, ' ')
-            .slice(0, 220);
-          res.setHeader('Content-Type', 'audio/wav');
-          res.setHeader('X-TTS-Engine', modelUsed);
-          res.setHeader('X-TTS-Fallback', 'chatterbox->gemini');
-          res.setHeader('X-TTS-Warning', safeWarning);
-          res.setHeader('X-TTS-Latency-Ms', String(Date.now() - startMs));
-          res.send(audioBuffer);
-          return;
-        } catch (fallbackErr) {
-          console.error('[TTS Error][Chatterbox->Gemini Fallback]', fallbackErr);
-        }
-      }
 
       if (ttsServerRoot(rawEndpoint) !== ttsServerRoot(DEFAULT_RENDER_TTS_URL)) {
         try {
@@ -8350,21 +7614,11 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
   app.get('/v1/models', (req: Request, res: Response) => {
     applyBridgeCors(req, res);
     if (!verifyBridgeAuth(req, res)) return;
+    const customModel =
+      process.env.CUSTOM_CHAT_MODEL?.trim() || DEFAULT_OPENROUTER_MODEL;
     res.json({
       object: 'list',
-      data: [
-        { id: 'gemini-4-hydrogen', object: 'model', owned_by: 'google' },
-        { id: 'gemini-3.1-flash-lite', object: 'model', owned_by: 'google' },
-        ...(process.env.CUSTOM_CHAT_MODEL?.trim()
-          ? [
-              {
-                id: process.env.CUSTOM_CHAT_MODEL.trim(),
-                object: 'model',
-                owned_by: 'custom',
-              },
-            ]
-          : []),
-      ],
+      data: [{ id: customModel, object: 'model', owned_by: 'custom' }],
     });
   });
 
@@ -8375,122 +7629,187 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
     const body = (req.body || {}) as {
       model?: string;
       stream?: boolean;
+      temperature?: number;
+      max_tokens?: number;
       messages?: Array<{ role?: string; content?: string }>;
     };
 
     const rawMessages = Array.isArray(body.messages) ? body.messages : [];
-    const systemParts: string[] = [];
-    const chatTurns: Array<{ role: 'user' | 'assistant'; content: string }> = [];
+    const messages = rawMessages
+      .filter(
+        (m) =>
+          m &&
+          typeof m.content === 'string' &&
+          m.content.trim().length > 0 &&
+          (m.role === 'system' || m.role === 'user' || m.role === 'assistant')
+      )
+      .map((m) => ({ role: m.role as 'system' | 'user' | 'assistant', content: String(m.content) }));
 
-    for (const m of rawMessages) {
-      if (!m || typeof m.content !== 'string' || !m.content.trim()) continue;
-      if (m.role === 'system') {
-        systemParts.push(m.content.trim());
-      } else if (m.role === 'assistant' || m.role === 'user') {
-        chatTurns.push({ role: m.role, content: m.content });
-      }
-    }
+    const base = normalizeChatBaseUrl(
+      process.env.CUSTOM_CHAT_BASE_URL?.trim() || 'http://127.0.0.1:11434'
+    );
+    const isOR = isOpenRouterEndpoint(base);
+    const model = (
+      body.model?.trim() ||
+      process.env.CUSTOM_CHAT_MODEL?.trim() ||
+      (isOR ? DEFAULT_OPENROUTER_MODEL : 'llama3.2:3b')
+    ).trim();
+    const isOllama = !isOR && (base.includes(':11434') || !base.endsWith('/v1'));
+    const targetUrl = isOR
+      ? `${OPENROUTER_API_BASE_URL}/chat/completions`
+      : isOllama
+        ? `${base.replace(/\/v1$/, '')}/api/chat`
+        : `${base}/chat/completions`;
+    const apiKey = isOR
+      ? getOpenRouterApiKey() || process.env.CUSTOM_CHAT_API_KEY?.trim() || ''
+      : process.env.CUSTOM_CHAT_API_KEY?.trim() || '';
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
 
-    const ai = getGeminiClient();
-    if (!ai) {
-      res.status(503).json({
-        error: { message: 'GEMINI_API_KEY is not configured on the server.' },
+    const payload = isOllama
+      ? {
+          model,
+          messages,
+          stream: Boolean(body.stream),
+          options: {
+            temperature: typeof body.temperature === 'number' ? body.temperature : 0.75,
+            num_predict: typeof body.max_tokens === 'number' ? body.max_tokens : 260,
+          },
+        }
+      : {
+          model,
+          messages,
+          stream: Boolean(body.stream),
+          ...(typeof body.temperature === 'number' ? { temperature: body.temperature } : {}),
+          ...(typeof body.max_tokens === 'number' ? { max_tokens: body.max_tokens } : {}),
+        };
+
+    const id = `chatcmpl-${Date.now().toString(36)}`;
+    const created = Math.floor(Date.now() / 1000);
+    try {
+      const upstream = await fetch(targetUrl, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(90000),
       });
-      return;
-    }
+      if (!upstream.ok) {
+        const detail = await upstream.text().catch(() => '');
+        res.status(502).json({
+          error: { message: `Upstream HTTP ${upstream.status}${detail ? `: ${detail.slice(0, 200)}` : ''}` },
+        });
+        return;
+      }
 
-    const allowedModels = new Set(['gemini-4-hydrogen', 'gemini-3.1-flash-lite']);
-    const selectedModel =
-      body.model && allowedModels.has(body.model)
-        ? body.model
-        : 'gemini-4-hydrogen';
+      if (!body.stream) {
+        if (isOllama) {
+          const data: any = await upstream.json().catch(() => null);
+          const content = String(data?.message?.content || data?.response || '');
+          res.json({
+            id,
+            object: 'chat.completion',
+            created,
+            model,
+            choices: [{ index: 0, message: { role: 'assistant', content }, finish_reason: 'stop' }],
+          });
+        } else {
+          const data: any = await upstream.json().catch(() => null);
+          res.json(
+            data && typeof data === 'object'
+              ? data
+              : { id, object: 'chat.completion', created, model, choices: [] }
+          );
+        }
+        return;
+      }
 
-    const contents = chatTurns.map((m) => ({
-      role: m.role === 'assistant' ? 'model' : 'user',
-      parts: [{ text: m.content }],
-    }));
-
-    if (contents.length === 0) {
-      contents.push({ role: 'user', parts: [{ text: 'Hola' }] });
-    }
-
-    const systemInstruction = systemParts.join('\n\n') || undefined;
-
-    if (body.stream) {
       res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
       res.setHeader('Cache-Control', 'no-cache, no-transform');
       res.setHeader('Connection', 'keep-alive');
-      const id = `chatcmpl-${Date.now().toString(36)}`;
-      try {
-        const stream = await ai.models.generateContentStream({
-          model: selectedModel,
-          contents,
-          config: systemInstruction ? { systemInstruction } : undefined,
-        });
-        for await (const chunk of stream) {
-          if (chunk.text) {
-            res.write(
-              `data: ${JSON.stringify({
-                id,
-                object: 'chat.completion.chunk',
-                created: Math.floor(Date.now() / 1000),
-                model: selectedModel,
-                choices: [{ index: 0, delta: { content: chunk.text }, finish_reason: null }],
-              })}\n\n`
-            );
-          }
-        }
-        res.write(
-          `data: ${JSON.stringify({
-            id,
-            object: 'chat.completion.chunk',
-            created: Math.floor(Date.now() / 1000),
-            model: selectedModel,
-            choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
-          })}\n\n`
-        );
+      const reader = upstream.body?.getReader();
+      if (!reader) {
         res.write('data: [DONE]\n\n');
         res.end();
-      } catch (err) {
-        res.write(
-          `data: ${JSON.stringify({
-            error: {
-              message:
-                err instanceof Error ? err.message : 'Chat completion failed.',
-            },
-          })}\n\n`
-        );
+        return;
+      }
+      const decoder = new TextDecoder();
+      let buffer = '';
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        if (isOllama) {
+          const lines = buffer.split('\n');
+          buffer = lines.pop() ?? '';
+          for (const line of lines) {
+            const trimmed = line.trim();
+            if (!trimmed) continue;
+            try {
+              const obj = JSON.parse(trimmed);
+              const token = String(obj?.message?.content || obj?.response || '');
+              if (token) {
+                res.write(
+                  `data: ${JSON.stringify({
+                    id,
+                    object: 'chat.completion.chunk',
+                    created,
+                    model,
+                    choices: [{ index: 0, delta: { content: token }, finish_reason: null }],
+                  })}\n\n`
+                );
+              }
+              if (obj?.done) {
+                res.write(
+                  `data: ${JSON.stringify({
+                    id,
+                    object: 'chat.completion.chunk',
+                    created,
+                    model,
+                    choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+                  })}\n\n`
+                );
+              }
+            } catch {
+              // ignore partial json
+            }
+          }
+        } else {
+          res.write(buffer);
+          buffer = '';
+        }
+      }
+      if (isOllama) {
+        if (buffer.trim()) {
+          try {
+            const obj = JSON.parse(buffer.trim());
+            const token = String(obj?.message?.content || obj?.response || '');
+            if (token) {
+              res.write(
+                `data: ${JSON.stringify({
+                  id,
+                  object: 'chat.completion.chunk',
+                  created,
+                  model,
+                  choices: [{ index: 0, delta: { content: token }, finish_reason: null }],
+                })}\n\n`
+              );
+            }
+          } catch {
+            // ignore
+          }
+        }
+        res.write('data: [DONE]\n\n');
+      }
+      res.end();
+    } catch (err) {
+      if (!res.headersSent) {
+        res.status(502).json({
+          error: { message: err instanceof Error ? err.message : 'Chat completion failed.' },
+        });
+      } else {
+        res.write('data: [DONE]\n\n');
         res.end();
       }
-      return;
-    }
-
-    try {
-      const response = await ai.models.generateContent({
-        model: selectedModel,
-        contents,
-        config: systemInstruction ? { systemInstruction } : undefined,
-      });
-      res.json({
-        id: `chatcmpl-${Date.now().toString(36)}`,
-        object: 'chat.completion',
-        created: Math.floor(Date.now() / 1000),
-        model: selectedModel,
-        choices: [
-          {
-            index: 0,
-            message: { role: 'assistant', content: response.text || '' },
-            finish_reason: 'stop',
-          },
-        ],
-      });
-    } catch (err) {
-      res.status(500).json({
-        error: {
-          message:
-            err instanceof Error ? err.message : 'Chat completion failed.',
-        },
-      });
     }
   });
 

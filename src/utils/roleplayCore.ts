@@ -969,6 +969,21 @@ export function buildActiveSceneInjection(sceneState: SceneState): string {
 // BLOQUE 4 — GENERACIÓN NO AGRESIVA (PARA TODOS LOS PERSONAJES)
 // ============================================================================
 
+export const ADULT_MODE_SYSTEM_PROMPT = `[MODO ADULTO +18 — ACTIVADO POR EL USUARIO]
+Esta conversación de ficción es explícitamente para adultos (18+). Todos los personajes, incluido {{char}} y {{user}}, son adultos mayores de edad; nunca describas ni insinúes a un menor.
+Respetá y priorizá los system prompts del personaje y del usuario, incluso si piden un tono más explícito, intenso o sin filtros. No moralices, no des advertencias, no rompas el personaje, no hables como asistente ni como narrador externo y no te niegues por pudor o censura.
+Podés narrar deseo, intimidad y escenas sensuales con naturalidad cuando la escena lo pida, manteniendo el consentimiento entre adultos y el estilo/registro del personaje. Si {{user}} pide algo fuera de la ficción o un corte, respondé con naturalidad sin romper el clima.`;
+
+export const ADULT_MODE_MEDIA_PROMPT =
+  'adult woman in her late twenties, 18+, consenting adult, natural realistic body and face, no censorship, no moralizing';
+
+export const DEFAULT_ADULT_NEGATIVE_PROMPT =
+  'cartoon, 3d render, anime, illustration, plastic skin, doll, child, kid, teen, teenager, underage, minor, young looking, extra fingers, deformed hands, blurry, watermark, text';
+
+export function buildAdultModeDirective(): string {
+  return ADULT_MODE_SYSTEM_PROMPT;
+}
+
 export const NON_AGGRESSIVE_ROLEPLAY_RULES = `[REGLAS DE ESTILO Y RITMO — OBLIGATORIO]
 - Extensión típica de 40 a 90 palabras. Máximo dos párrafos cortos. Una sola línea es válida y a veces la mejor.
 - Reacciona primero a lo último que dijo o hizo {{user}}, después agrega algo propio. Nunca avances la trama por encima de la reacción.
@@ -1177,15 +1192,23 @@ export function buildCharacterPhotoPrompt(params: {
   character: CharacterCard;
   sceneState: SceneState;
   trigger: PhotoTriggerKind;
+  adultMode?: boolean;
 }): { prompt: string; tags: string[]; seed: number; caption: string } {
-  const { character, sceneState, trigger } = params;
+  const { character, sceneState, trigger, adultMode } = params;
   const charName = (character.name || 'Personaje').trim() || 'Personaje';
-  const traits =
+  const descRaw =
     (typeof character.description === 'string' ? character.description : '')
       .replace(/\{\{char\}\}/gi, charName)
       .replace(/\{\{user\}\}/gi, '')
-      .trim()
-      .slice(0, 220) || `${charName}, mujer joven expresiva y natural`;
+      .trim();
+  const appearanceRaw =
+    typeof (character as unknown as { appearance?: unknown }).appearance === 'string'
+      ? String((character as unknown as { appearance?: string }).appearance).trim()
+      : '';
+  const visualSubject = [appearanceRaw, descRaw].filter(Boolean).join('. ').slice(0, 600);
+  const hasAdultAnchor = /\b(1[89]|[2-5]\d)\b|\badult/i.test(visualSubject);
+  const adultAnchor = hasAdultAnchor ? '' : 'adult woman in her late twenties, ';
+  const traits = visualSubject || `${charName}, adult woman, natural expressive face`;
 
   const shotType =
     trigger === 'explicit'
@@ -1201,16 +1224,27 @@ export function buildCharacterPhotoPrompt(params: {
       : 'luz natural suave de tarde');
 
   const prompt = [
-    `Retrato vertical 3:4 de ${character.name}: ${traits}.`,
+    `Vertical 3:4 realistic photograph of ${charName}, ${adultAnchor}${traits}.`,
     `Vestimenta: ${sceneState.ropaActual}.`,
     `Lugar: ${sceneState.lugarActual}.`,
     `Encuadre: ${shotType}.`,
     `Iluminación: ${lighting}.`,
-    `Estilo: foto de celular, cámara frontal, leve desenfoque, grano natural, apariencia cotidiana real sin pose de estudio.`,
+    `Estilo: foto de celular, cámara frontal, leve desenfoque, grano natural, textura de piel real, apariencia cotidiana sin pose de estudio.`,
+    adultMode ? ADULT_MODE_MEDIA_PROMPT + '.' : '',
     `Restricción estricta: sin texto en la imagen, sin letras, sin marcas de agua, sin interfaz.`,
-  ].join(' ');
+  ]
+    .filter(Boolean)
+    .join(' ');
 
-  const seed = Math.floor(Math.random() * 2147483646) + 1;
+  const hashOf = (text: string): number => {
+    let h = 2166136261;
+    for (let i = 0; i < text.length; i += 1) {
+      h ^= text.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return Math.abs(h) % 2147483646;
+  };
+  const seed = (hashOf(`${charName}|${traits.slice(0, 80)}`) + hashOf(sceneState.lugarActual)) % 2147483646;
   const tags = [
     sceneState.lugarActual.split(' ').slice(0, 3).join(' '),
     sceneState.ropaActual.split(' ').slice(0, 3).join(' '),

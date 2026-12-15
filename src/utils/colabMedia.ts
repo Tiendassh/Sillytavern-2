@@ -355,6 +355,10 @@ export interface ColabImageParams {
   height?: number;
   steps?: number;
   seed?: number;
+  /** Imagen de perfil / referencia para img2img (data URL base64 o URL). */
+  image?: string;
+  /** Fuerza de img2img (0-1). Recomendado 0.35-0.55 para partir del avatar. */
+  strength?: number;
   timeoutMs?: number;
 }
 
@@ -377,6 +381,10 @@ export async function colabGenerateImage(params: ColabImageParams): Promise<Cola
       height,
       steps: Math.min(8, Math.max(4, Number(params.steps) || 4)),
       seed: Number.isFinite(params.seed) ? params.seed : undefined,
+      ...(params.image ? { image: params.image } : {}),
+      ...(typeof params.strength === 'number' && Number.isFinite(params.strength)
+        ? { strength: Math.min(0.95, Math.max(0.05, params.strength)) }
+        : {}),
     },
     Number(params.timeoutMs) || 180_000
   );
@@ -390,6 +398,10 @@ export interface ColabVideoParams {
   fps?: number;
   width?: number;
   height?: number;
+  /** Imagen de perfil / referencia para img2vid (data URL base64 o URL). */
+  image?: string;
+  /** Fuerza de img2vid (0-1). Recomendado 0.35-0.55. */
+  strength?: number;
   timeoutMs?: number;
 }
 
@@ -405,6 +417,10 @@ export async function colabGenerateVideo(params: ColabVideoParams): Promise<Cola
       fps: Math.min(24, Math.max(8, Number(params.fps) || 16)),
       width: Number(params.width) || 480,
       height: Number(params.height) || 832,
+      ...(params.image ? { image: params.image } : {}),
+      ...(typeof params.strength === 'number' && Number.isFinite(params.strength)
+        ? { strength: Math.min(0.95, Math.max(0.05, params.strength)) }
+        : {}),
     },
     Number(params.timeoutMs) || 300_000
   );
