@@ -83,8 +83,12 @@ export type PhotoTriggerKind = 'explicit' | 'new_place' | 'milestone' | 'random'
 /** Modo de medios del chat: sin medios, solo imagen, solo video o ambos. */
 export type ChatMediaMode = 'off' | 'image' | 'video' | 'both';
 
-/** Proveedor de medios: OpenRouter (nuevo) o Automatic1111/AnimateDiff (legacy). */
-export type MediaProvider = 'openrouter' | 'legacy' | 'local';
+/**
+ * Proveedor de medios: 'colab' = GPU del Colab (imagen + video corto),
+ * 'local' = alias histórico que hoy también usa el Colab con fallback a
+ * sd-turbo, Colab y 'legacy' siguen existiendo.
+ */
+export type MediaProvider = 'legacy' | 'local' | 'colab' | 'local-slideshow';
 
 export interface PromptProfile {
   id: string;
@@ -111,6 +115,7 @@ export interface MediaJobState {
   status: 'pending' | 'processing' | 'done' | 'error';
   url?: string;
   mediaId?: string;
+  poster?: string;
   caption?: string;
   engine?: string;
   error?: string;
@@ -158,6 +163,10 @@ export interface PhotoMessageData {
   trigger: PhotoTriggerKind;
   seed?: number;
   aspectRatio: '3:4';
+  /** Motor real que generó la foto (colab = GPU). */
+  motor?: 'colab' | 'sd-turbo' | string;
+  width?: number;
+  height?: number;
 }
 
 export interface VideoMessageData {
@@ -168,6 +177,14 @@ export interface VideoMessageData {
   trigger: PhotoTriggerKind;
   seed?: number;
   mime: string;
+  /** Miniatura (primer frame) para el reproductor y la galería. */
+  poster?: string;
+  durationSec?: number;
+  frames?: number;
+  fps?: number;
+  width?: number;
+  height?: number;
+  motor?: 'colab' | string;
 }
 
 export interface ChatMessage {
@@ -216,7 +233,7 @@ export interface ChatModelConfig {
   mediaMode?: ChatMediaMode;
   /** Endpoint de Automatic1111 + AnimateDiff para video. Vacio = servicio Kaggle 'sd'. */
   videoEndpointUrl?: string;
-  /** Proveedor de imagen/video. 'openrouter' = modelos de OpenRouter. */
+  /** Proveedor de imagen/video (local/Colab por defecto). */
   mediaProvider?: MediaProvider;
   /** Modelo de imagen de OpenRouter (ej. google/gemini-3.1-flash-image). */
   openrouterImageModel?: string;

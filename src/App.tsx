@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Menu, Plus, Search, Settings, Upload, X } from 'lucide-react';
+import { Menu, Plus, Search, Settings, Trash2, Upload, X } from 'lucide-react';
 import type {
   AutodetectChatResponse,
   CharacterCard,
@@ -72,6 +72,7 @@ import {
   normalizeChatBaseUrl,
   parseEstadoBlock,
   parsePhotoRequest,
+  parseVideoRequest,
   serializeChatMessageForModel,
   stripEstadoForDisplay,
 } from './utils/roleplayCore';
@@ -92,6 +93,10 @@ const STORAGE_KEYS = {
   imageConfig: 'stv_v2_image_config',
   motorPresets: 'stv_v2_motor_presets',
 };
+
+function normalizeMediaProvider(value: unknown): ChatModelConfig['mediaProvider'] {
+  return value === 'legacy' || value === 'local-slideshow' ? value : 'local';
+}
 
 function readStored<T>(key: string, fallback: T): T {
   try {
@@ -176,6 +181,7 @@ export default function App() {
         stored.mediaMode === 'both'
           ? stored.mediaMode
           : 'image',
+      mediaProvider: normalizeMediaProvider(stored.mediaProvider),
       videoEndpointUrl: (stored.videoEndpointUrl || '').trim(),
     };
   });
@@ -202,7 +208,6 @@ export default function App() {
   const [isGenerating, setIsGenerating] = useState(false);
   const [generatingPhoto, setGeneratingPhoto] = useState(false);
   const [generatingVideo, setGeneratingVideo] = useState(false);
-  const [generatingAvatarVideo, setGeneratingAvatarVideo] = useState(false);
   const [mediaJobLabel, setMediaJobLabel] = useState<string | null>(null);
   const [mediaJobElapsed, setMediaJobElapsed] = useState(0);
   const [promptProfiles, setPromptProfiles] = useState<PromptProfilesFile | null>(null);
@@ -542,6 +547,7 @@ export default function App() {
                   savedChat?.postHistoryNote ??
                   prev.postHistoryNote,
                 mediaMode: savedChat?.mediaMode ?? prev.mediaMode ?? 'image',
+                mediaProvider: normalizeMediaProvider(savedChat?.mediaProvider ?? prev.mediaProvider),
                 videoEndpointUrl:
                   savedChat?.videoEndpointUrl ?? prev.videoEndpointUrl ?? '',
               };
@@ -570,6 +576,7 @@ export default function App() {
                   configData?.defaultCustomModel ||
                   'llama3.2:3b',
                 mediaMode: savedChat.mediaMode ?? prev.mediaMode ?? 'image',
+                mediaProvider: normalizeMediaProvider(savedChat.mediaProvider ?? prev.mediaProvider),
                 videoEndpointUrl:
                   savedChat.videoEndpointUrl ?? prev.videoEndpointUrl ?? '',
               };
@@ -1142,7 +1149,9 @@ export default function App() {
           chatConfig.photoRandomChance ?? DEFAULT_PHOTO_RANDOM_CHANCE,
       });
 
-      const explicitPhotoRequest = parsePhotoRequest(lastUserMessage).isPhotoRequest;
+      const explicitPhotoRequest =
+        !parseVideoRequest(lastUserMessage).isVideoRequest &&
+        parsePhotoRequest(lastUserMessage).isPhotoRequest;
       const nextScene = advanceSceneStateAfterTurn({
         prevState: currentScene,
         userText: lastUserMessage,
@@ -1188,12 +1197,12 @@ export default function App() {
         const mediaTrigger = triggerEval.trigger;
 
         if (wantsImage && !explicitPhotoRequest) {
-          const autoOpenRouter = (effectiveChat.mediaProvider || 'openrouter') !== 'legacy';
+          const autoLegacy = effectiveChat.mediaProvider === 'legacy';
           const autoProfile = promptProfiles?.profiles?.find(
             (profile) => profile.id === effectiveChat.promptProfile
           );
           void apiFetch(
-            autoOpenRouter ? '/api/image/generate' : '/api/photos/generate',
+            autoLegacy ? '/api/photos/generate' : '/api/image/generate',
             {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -1202,8 +1211,7 @@ export default function App() {
               sceneState: nextScene,
               trigger: mediaTrigger,
               imageConfig: effectiveImage,
-              mediaProvider: effectiveChat.mediaProvider || 'openrouter',
-              openrouterImageModel: effectiveChat.openrouterImageModel,
+              mediaProvider: autoLegacy ? 'legacy' : 'local',
               promptProfile: effectiveChat.promptProfile,
               mediaStyle: autoProfile?.mediaStyle,
             }),
@@ -1236,9 +1244,7 @@ export default function App() {
             });
         }
 
-        // El video automático queda solo para el camino legacy (AnimateDiff):
-        // por OpenRouter el clip se pide a mano desde el menú del chat.
-        if (wantsVideo && (effectiveChat.mediaProvider || 'openrouter') !== 'openrouter') {
+        if (wantsVideo) {
           void apiFetch('/api/video/generate', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -1246,6 +1252,7 @@ export default function App() {
               character: char,
               sceneState: nextScene,
               trigger: mediaTrigger,
+              mediaProvider: effectiveChat.mediaProvider === 'legacy' ? 'legacy' : 'colab',
               videoEndpointUrl: effectiveChat.videoEndpointUrl || '',
               imageConfig: effectiveImage,
             }),
@@ -1415,6 +1422,152 @@ export default function App() {
     [sceneStates, updateSessionMessages, handleSaveSceneState]
   );
 
+  // Pedido de video corto escrito en el chat (ES/EN). Primero el Colab:
+  // si el pipeline de video no está cargado, contesta con un mensaje amable
+  // (sin encolar un job condenado a fallar) y sugiere una foto.
+  const handleVideoRequest = useCallback(
+    async (text: string, char: CharacterCard) => {
+      const parsed = parseVideoRequest(text);
+      if (!parsed.isVideoRequest) return;
+      const currentScene = sceneStates[char.id]
+        ? migrateSceneState(sceneStates[char.id], char)
+        : createDefaultSceneState(char);
+      const placeholderId = `msg-video-pending-${Date.now().toString(36)}`;
+      updateSessionMessages(char.id, (prev) => [
+        ...prev,
+        {
+          id: placeholderId,
+          role: "assistant",
+          type: "text",
+          swipes: ["Generando video… (puede tardar 1-2 min)"],
+          swipeIndex: 0,
+          timestamp: Date.now(),
+        },
+      ]);
+
+      const replacePending = (next: ChatMessage | null) => {
+        updateSessionMessages(char.id, (prev) =>
+          next
+            ? prev.map((m) => (m.id === placeholderId ? next : m))
+            : prev.filter((m) => m.id !== placeholderId)
+        );
+      };
+
+      try {
+        const res = await apiFetch("/api/video/generate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            personaje: char,
+            personajeId: char.id,
+            character: char,
+            sceneState: currentScene,
+            mensajeUsuario: text,
+            mensajeId: placeholderId,
+            mediaProvider: "colab",
+          }),
+        });
+        const start = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          jobId?: string;
+          error?: string;
+          mensajeAmable?: string;
+          statusUrl?: string;
+        };
+        if (res.status === 503) {
+          replacePending({
+            id: `msg-video-unavailable-${Date.now().toString(36)}`,
+            role: "assistant",
+            type: "text",
+            swipes: [
+              start.mensajeAmable ||
+                "No puedo grabar video ahora. ¿Te mando una foto mientras tanto?",
+            ],
+            swipeIndex: 0,
+            timestamp: Date.now(),
+          });
+          return;
+        }
+        if (!res.ok || !start.jobId) {
+          throw new Error(start.error || `No se pudo pedir el video (${res.status}).`);
+        }
+
+        const deadline = Date.now() + 330_000;
+        let done: {
+          url?: string | null;
+          mediaId?: string | null;
+          poster?: string | null;
+          durationSec?: number;
+          frames?: number;
+          fps?: number;
+          caption?: string | null;
+        } | null = null;
+        while (Date.now() < deadline) {
+          await new Promise((r) => window.setTimeout(r, 2500));
+          const jr = await apiFetch(`/api/video/job/${encodeURIComponent(start.jobId)}`);
+          const jd = (await jr.json().catch(() => ({}))) as {
+            status?: string;
+            job?: {
+              status?: string;
+              url?: string | null;
+              mediaId?: string | null;
+              poster?: string | null;
+              durationSec?: number;
+              frames?: number;
+              fps?: number;
+              caption?: string | null;
+              error?: string;
+            };
+          };
+          const job = jd.job;
+          if (job?.status === "done" && job.url) {
+            done = job;
+            break;
+          }
+          if (job?.status === "error") {
+            throw new Error(job.error || "El Colab no pudo completar el video.");
+          }
+        }
+        if (!done?.url) throw new Error("El video tardó demasiado. Probá de nuevo.");
+
+        const caption = done.caption || "Recién grabado para vos.";
+        replacePending({
+          id: `msg-video-${Date.now().toString(36)}`,
+          role: "assistant",
+          type: "video",
+          video: {
+            media_id: done.mediaId || `video-${Date.now()}`,
+            url: done.url,
+            caption,
+            poster: done.poster || undefined,
+            tags: ["galeria", "colab", parsed.etiqueta],
+            trigger: "explicit",
+            mime: "video/mp4",
+            durationSec: done.durationSec,
+            frames: done.frames,
+            fps: done.fps,
+            motor: "colab",
+          },
+          swipes: [caption],
+          swipeIndex: 0,
+          timestamp: Date.now(),
+        });
+        setGalleryRefresh((n) => n + 1);
+        void handleSaveSceneState({
+          ...currentScene,
+          hasSentPhotoBefore: true,
+          turnsSinceLastPhoto: 0,
+        });
+      } catch (err) {
+        replacePending(null);
+        setChatError(
+          err instanceof Error ? err.message : "No se pudo generar el video."
+        );
+      }
+    },
+    [sceneStates, updateSessionMessages, handleSaveSceneState]
+  );
+
   const handleGenerateManualPhoto = useCallback(
     async (mode: 'scene' | 'portrait' = 'scene', targetChar?: CharacterCard) => {
       const char = targetChar || activeCharacter;
@@ -1426,12 +1579,12 @@ export default function App() {
       setGeneratingPhoto(true);
       setChatError(null);
       try {
-        const useOpenRouter = (chatConfig.mediaProvider || 'openrouter') !== 'legacy';
+        const useLegacy = chatConfig.mediaProvider === 'legacy';
         const activeProfile = promptProfiles?.profiles?.find(
           (profile) => profile.id === chatConfig.promptProfile
         );
         const res = await apiFetch(
-          useOpenRouter ? '/api/image/generate' : '/api/photos/generate',
+          useLegacy ? '/api/photos/generate' : '/api/image/generate',
           {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -1442,8 +1595,7 @@ export default function App() {
               bypassCooldown: true,
               mode,
               imageConfig: effectiveImage,
-              mediaProvider: chatConfig.mediaProvider || 'openrouter',
-              openrouterImageModel: chatConfig.openrouterImageModel,
+              mediaProvider: useLegacy ? 'legacy' : 'local',
               promptProfile: chatConfig.promptProfile,
               mediaStyle: activeProfile?.mediaStyle,
               aspectRatio: mode === 'portrait' ? '1:1' : '3:4',
@@ -1577,6 +1729,7 @@ export default function App() {
         mediaId: string;
         caption?: string;
         mime?: string;
+        poster?: string;
       }
     ) => {
       const message: ChatMessage = {
@@ -1589,7 +1742,7 @@ export default function App() {
                 media_id: payload.mediaId,
                 url: payload.url,
                 caption: payload.caption,
-                tags: ['openrouter'],
+                tags: ['local'],
                 trigger: 'explicit',
                 aspectRatio: '3:4',
               }
@@ -1600,9 +1753,10 @@ export default function App() {
                 media_id: payload.mediaId,
                 url: payload.url,
                 caption: payload.caption,
-                tags: ['openrouter'],
+                tags: ['local'],
                 trigger: 'explicit',
                 mime: payload.mime || 'video/mp4',
+                poster: payload.poster,
               }
             : undefined,
         swipes: [payload.caption || ''],
@@ -1638,7 +1792,7 @@ export default function App() {
           if (!job) throw new Error('Respuesta inválida del servidor al consultar el video.');
           if (job.status === 'done' && job.url) return job;
           if (job.status === 'error') {
-            throw new Error(job.error || 'OpenRouter no pudo completar el video.');
+            throw new Error(job.error || 'El servidor no pudo completar el video.');
           }
         }
         throw new Error(
@@ -1663,7 +1817,7 @@ export default function App() {
       const activeProfile = promptProfiles?.profiles?.find(
         (profile) => profile.id === chatConfig.promptProfile
       );
-      const provider = chatConfig.mediaProvider || 'openrouter';
+      const provider = chatConfig.mediaProvider === 'legacy' ? 'legacy' : 'colab';
 
       setGeneratingVideo(true);
       setChatError(null);
@@ -1679,7 +1833,6 @@ export default function App() {
             promptProfile: chatConfig.promptProfile,
             mediaStyle: activeProfile?.mediaStyle,
             imageConfig: effectiveImage,
-            openrouterVideoModel: chatConfig.openrouterVideoModel,
             videoEndpointUrl: chatConfig.videoEndpointUrl || '',
             duration: 5,
             resolution: '720p',
@@ -1716,6 +1869,7 @@ export default function App() {
           url: job.url as string,
           mediaId: job.mediaId || `video-${Date.now()}`,
           caption: job.caption,
+          poster: job.poster,
         });
       } catch (err) {
         setChatError(
@@ -1735,74 +1889,6 @@ export default function App() {
       pollMediaJob,
     ]
   );
-
-  const handleGenerateAvatarVideo = useCallback(async () => {
-    const char = activeCharacter;
-    const activeProfile = promptProfiles?.profiles?.find(
-      (profile) => profile.id === chatConfig.promptProfile
-    );
-    setGeneratingAvatarVideo(true);
-    setChatError(null);
-    try {
-      let avatarBase64: string | undefined;
-      if (char.avatar) {
-        try {
-          const blobRes = await fetch(char.avatar);
-          if (blobRes.ok) {
-            const blob = await blobRes.blob();
-            avatarBase64 = await new Promise<string>((resolve) => {
-              const reader = new FileReader();
-              reader.onload = () => resolve(String(reader.result || ''));
-              reader.onerror = () => resolve('');
-              reader.readAsDataURL(blob);
-            });
-          }
-        } catch {
-          avatarBase64 = undefined;
-        }
-      }
-      const res = await apiFetch('/api/avatar/video', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          character: char,
-          avatarUrl: char.avatar,
-          avatarBase64: avatarBase64 || undefined,
-          mediaStyle: activeProfile?.mediaStyle,
-          promptProfile: chatConfig.promptProfile,
-          openrouterVideoModel: chatConfig.openrouterVideoModel,
-          duration: 4,
-          resolution: '720p',
-          aspectRatio: '1:1',
-        }),
-      });
-      const data = (await res.json().catch(() => null)) as
-        | { ok?: boolean; error?: string; jobId?: string }
-        | null;
-      if (!res.ok || !data?.ok || !data.jobId) {
-        throw new Error(data?.error || `No se pudo animar el avatar (HTTP ${res.status}).`);
-      }
-      const job = await pollMediaJob(data.jobId, `Animando el avatar de ${char.name}`);
-      appendMediaMessage(char.id, {
-        type: 'video',
-        url: job.url as string,
-        mediaId: job.mediaId || `video-${Date.now()}`,
-        caption: job.caption || `Avatar animado de ${char.name}`,
-      });
-    } catch (err) {
-      setChatError(
-        err instanceof Error ? err.message : 'No se pudo animar el avatar.'
-      );
-    } finally {
-      setGeneratingAvatarVideo(false);
-    }
-  }, [
-    activeCharacter,
-    promptProfiles,
-    chatConfig,
-    appendMediaMessage,
-    pollMediaJob,
-  ]);
 
   const handleSendMessage = async (text: string) => {
     primeAudioForMobile();
@@ -1829,8 +1915,11 @@ export default function App() {
     const nextHistory = [...cleanExisting, userMsg];
     updateSessionMessages(char.id, () => [...nextHistory, assistantPlaceholder]);
 
-    // Pedido explícito de foto: se encola aparte para no bloquear el chat.
-    if (parsePhotoRequest(text).isPhotoRequest) {
+    // Pedido explícito de video (primero) o de foto: se encola aparte para no
+    // bloquear la respuesta del personaje.
+    if (parseVideoRequest(text).isVideoRequest) {
+      void handleVideoRequest(text, char);
+    } else if (parsePhotoRequest(text).isPhotoRequest) {
       void handlePhotoRequest(text, char);
     }
 
@@ -2011,11 +2100,30 @@ export default function App() {
 
   const handleDeleteCharacter = (id: string) => {
     if (characters.length <= 1) return;
+    const target = characters.find((c) => c.id === id);
+    if (!window.confirm(`¿Borrar a ${target?.name || 'este personaje'} y su conversación?`)) return;
     const remaining = characters.filter((c) => c.id !== id);
     setCharacters(remaining);
+    setSessions((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
     if (activeCharId === id) {
       setActiveCharId(remaining[0].id);
     }
+    void apiFetch(`/api/characters/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => {});
+  };
+
+  const handleDeleteConversation = (id: string) => {
+    const target = characters.find((c) => c.id === id);
+    if (!window.confirm(`¿Borrar la conversación con ${target?.name || 'este personaje'}?`)) return;
+    setSessions((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    void apiFetch(`/api/chats/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => {});
   };
 
   const handleCreateQuickWorld = (name: string): string => {
@@ -2207,7 +2315,7 @@ export default function App() {
     <div className="h-[var(--tg-viewport-stable-height,100dvh)] flex flex-col bg-[#0a0a0c] text-[#f2f2f2] overflow-hidden">
       {/* 3-Zone Top Bar (hidden in broadcast chat mode; Capa 2 takes over cleanly) */}
       {!isChatBroadcastMode && (
-      <header className="shrink-0 h-14 flex items-center justify-between gap-2 md:gap-8 px-2.5 sm:px-5 border-b border-slate-800/90 bg-[#11161f]">
+      <header className="shrink-0 min-h-14 flex flex-wrap items-center justify-between gap-2 px-2.5 sm:px-5 py-1.5 border-b border-slate-800/90 bg-[#11161f]">
         <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
           <button
             type="button"
@@ -2225,7 +2333,7 @@ export default function App() {
 
         <nav
           aria-label="Vistas principales"
-          className="flex items-center gap-3 sm:gap-6 overflow-x-auto"
+          className="order-3 w-full sm:order-none sm:w-auto flex items-center gap-1 sm:gap-2 overflow-x-auto pb-0.5"
         >
           {navItems.map((item) => {
             const active = activeTab === item.id;
@@ -2234,16 +2342,13 @@ export default function App() {
                 key={item.id}
                 type="button"
                 onClick={() => setActiveTab(item.id)}
-                className={`relative py-4 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`relative min-h-[44px] px-3 rounded-lg text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   active
-                    ? 'text-violet-300'
-                    : 'text-slate-400 hover:text-slate-100'
+                    ? 'text-violet-200 bg-violet-400/15'
+                    : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800/60'
                 }`}
               >
                 {item.label}
-                {active && (
-                  <span className="absolute inset-x-0 bottom-0 h-0.5 bg-violet-300" />
-                )}
               </button>
             );
           })}
@@ -2273,7 +2378,7 @@ export default function App() {
               setConfigMenuTab('models');
               setConfigMenuOpen(true);
             }}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-700 bg-[#151c28] text-slate-200 hover:border-violet-400/60 hover:text-violet-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-1.5 min-h-[44px] px-2.5 sm:px-3 text-xs font-medium rounded-lg border border-slate-700 bg-[#151c28] text-slate-200 hover:border-violet-400/60 hover:text-violet-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             aria-label="Menú de configuración"
             title="Menú de configuración (Tu perfil, Modelos, Parámetros, System Prompt, Presets, Stop Strings)"
           >
@@ -2294,7 +2399,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => importCardInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-700 bg-[#151c28] text-slate-200 hover:border-violet-400/60 hover:text-violet-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-1.5 min-h-[44px] px-2.5 sm:px-3.5 text-xs font-semibold rounded-lg border border-slate-700 bg-[#151c28] text-slate-200 hover:border-violet-400/60 hover:text-violet-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             aria-label="Importar personaje"
             title="Importar tarjeta de personaje (.json o .png con metadatos)"
           >
@@ -2304,7 +2409,7 @@ export default function App() {
           <button
             type="button"
             onClick={handleCreateCharacter}
-            className="inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-violet-400 text-slate-950 hover:bg-violet-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-1.5 min-h-[44px] px-2.5 sm:px-3.5 text-xs font-semibold rounded-lg bg-violet-400 text-slate-950 hover:bg-violet-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             aria-label="Nuevo Personaje"
           >
             <Plus className="w-3.5 h-3.5" />
@@ -2321,7 +2426,7 @@ export default function App() {
         <aside
           className={`${
             sidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
-          } fixed lg:static top-14 bottom-0 lg:inset-y-0 left-0 z-30 w-[272px] shrink-0 bg-[#11161f] border-r border-slate-800/90 flex flex-col transition-transform duration-200`}
+          } fixed lg:static top-14 bottom-0 lg:inset-y-0 left-0 z-30 w-[86vw] max-w-[320px] lg:w-[280px] shrink-0 bg-[#11161f] border-r border-slate-800/90 flex flex-col transition-transform duration-200`}
         >
           <div className="p-3.5 border-b border-slate-800/80">
             <div className="relative">
@@ -2331,7 +2436,7 @@ export default function App() {
                 value={charSearch}
                 onChange={(e) => setCharSearch(e.target.value)}
                 placeholder="Buscar personaje..."
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-800 pl-8 pr-3 py-1.5 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-violet-400"
+                className="w-full min-h-[44px] rounded-lg bg-[#0d1117] border border-slate-800 pl-8 pr-3 py-2 text-sm text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-violet-400"
               />
             </div>
           </div>
@@ -2343,36 +2448,53 @@ export default function App() {
               const charWorld = worlds.find((w) => w.id === char.worldId);
 
               return (
-                <button
+                <div
                   key={char.id}
-                  type="button"
-                  onClick={() => {
-                    setActiveCharId(char.id);
-                    setSidebarOpen(false);
-                    if (activeTab !== 'characters') {
-                      setActiveTab('chat');
-                    }
-                  }}
-                  className={`w-full text-left flex items-center gap-3 p-2.5 rounded-lg border transition-colors cursor-pointer ${
+                  className={`group flex items-center gap-1 rounded-xl border transition-colors ${
                     isSelected
                       ? 'bg-[#1a2230] border-violet-400/40'
                       : 'bg-transparent border-transparent hover:bg-slate-800/40'
                   }`}
                 >
-                  <Avatar src={char.avatar} name={char.name} size="md" />
-                  <div className="min-w-0 flex-1">
-                    <div className="text-sm font-semibold text-slate-100 truncate">
-                      {char.name}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveCharId(char.id);
+                      setSidebarOpen(false);
+                      if (activeTab !== 'characters') {
+                        setActiveTab('chat');
+                      }
+                    }}
+                    className="min-w-0 flex-1 text-left flex items-center gap-3 p-2.5 min-h-[52px] cursor-pointer"
+                  >
+                    <Avatar src={char.avatar} name={char.name} size="md" />
+                    <div className="min-w-0 flex-1">
+                      <div className="text-sm font-semibold text-slate-100 truncate">
+                        {char.name}
+                      </div>
+                      <div className="text-xs text-slate-400 truncate flex items-center gap-1.5 font-mono-tabular">
+                        <span className="truncate">
+                          {charWorld ? charWorld.name : 'Sin mundo'}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span className="shrink-0">{msgCount} msgs</span>
+                      </div>
                     </div>
-                    <div className="text-xs text-slate-400 truncate flex items-center gap-1.5 font-mono-tabular">
-                      <span className="truncate">
-                        {charWorld ? charWorld.name : 'Sin mundo'}
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span className="shrink-0">{msgCount} msgs</span>
-                    </div>
-                  </div>
-                </button>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleDeleteCharacter(char.id);
+                    }}
+                    disabled={characters.length <= 1}
+                    className="mr-1.5 h-11 w-11 shrink-0 inline-flex items-center justify-center rounded-lg text-slate-500 hover:text-rose-300 hover:bg-rose-500/10 disabled:opacity-30 cursor-pointer"
+                    aria-label={`Borrar personaje ${char.name}`}
+                    title="Borrar personaje"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
               );
             })}
           </div>
@@ -2431,8 +2553,7 @@ export default function App() {
               }}
               generatingVideo={generatingVideo}
               onGenerateVideo={() => void handleGenerateVideo()}
-              generatingAvatarVideo={generatingAvatarVideo}
-              onGenerateAvatarVideo={() => void handleGenerateAvatarVideo()}
+              onDeleteConversation={() => handleDeleteConversation(activeCharacter.id)}
               mediaJobLabel={mediaJobLabel}
               mediaJobElapsed={mediaJobElapsed}
               activePromptProfileName={
@@ -2619,6 +2740,7 @@ export default function App() {
         chatConfig={chatConfig}
         imageConfig={imageConfig}
         motorPresets={motorPresets}
+        mediaStatus={mediaStatus}
         onChangeChatConfig={(patch) => {
           setChatConfig((prev) => ({ ...prev, ...patch }));
           const nextModel = patch.customModel?.trim();

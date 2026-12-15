@@ -1,6 +1,6 @@
 import dotenv from 'dotenv';
 dotenv.config({ override: true });
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import multer from 'multer';
@@ -36,9 +36,19 @@ import {
   OPENROUTER_API_BASE_URL,
   parseOpenRouterModelInput,
   parsePhotoRequest,
+  parseVideoRequest,
   PHOTO_COOLDOWN_TURNS,
   stripEstadoForDisplay,
 } from './src/utils/roleplayCore.ts';
+import {
+  colabGenerateImage,
+  colabGenerateVideo,
+  colabLogOnce,
+  describeColabForPanel,
+  getColabConfig,
+  getColabHealth,
+  invalidateColabHealth,
+} from './src/utils/colabMedia.ts';
 
 const IS_PROD =
   process.env.NODE_ENV === 'production' || process.argv.includes('--prod');
@@ -93,6 +103,16 @@ export interface GaleriaItem {
   height?: number;
   seed?: number;
   modelo?: string;
+  /** Motor real que generó el archivo: 'colab' (GPU) o 'sd-turbo' (VPS). */
+  motor?: 'colab' | 'sd-turbo';
+  /** photo (default) | video */
+  tipo?: 'photo' | 'video';
+  /** Miniatura (primer frame) de un video. */
+  poster?: string;
+  posterUrl?: string;
+  durationSec?: number;
+  fps?: number;
+  frames?: number;
   trigger?: string;
   etiqueta?: string;
   createdAt: string;
@@ -284,24 +304,94 @@ const galleryJobs = new Map<string, GalleryJob>();
 const galleryQueue: string[] = [];
 let galleryWorkerRunning = false;
 
-async function runGalleryJob(job: GalleryJob): Promise<GaleriaItem> {
-  const promptParts = buildGalleryPrompt({
-    character: job.character,
-    scene: job.scene,
-    request: job.request,
-  });
-  const seed = gallerySeedFor(job.personajeId);
+type ImageMotor = 'colab' | 'sd-turbo';
+
+interface GeneratedImage {
+  buffer: Buffer;
+  mime: string;
+  width: number;
+  height: number;
+  motor: ImageMotor;
+  latencyMs: number;
+  fallbackReason?: string;
+}
+
+function extFromMediaMime(mime: string): string {
+  const m = (mime || '').toLowerCase();
+  if (m.includes('jpeg') || m.includes('jpg')) return '.jpg';
+  if (m.includes('webp')) return '.webp';
+  return '.png';
+}
+
+/**
+ * Cadena de imagen: GPU del Colab (primaria) → sd-turbo local (fallback).
+ * Con forceLocal se saltea el Colab por completo y va directo al adaptador local.
+ * Nunca lanza por el Colab: si /health dice image:false, está caído o el POST
+ * tarda/falla, sigue con el motor local para no romper el chat.
+ */
+async function generateImageWithFallback(params: {
+  prompt: string;
+  negativePrompt: string;
+  width: number;
+  height: number;
+  steps: number;
+  seed?: number;
+  /**
+   * Va directo a sd-turbo local: no consulta el /health del Colab ni registra
+   * fallbackReason. Lo usa el camino mediaProvider:"local" del panel, donde
+   * elegir el motor local es una decisión explícita y el probe sólo suma latencia.
+   */
+  forceLocal?: boolean;
+}): Promise<GeneratedImage> {
+  const cfg = getColabConfig();
+  let fallbackReason = '';
+  if (params.forceLocal) {
+    // Sin cadena Colab: el pedido es explícitamente local. fallbackReason queda vacío.
+  } else if (cfg.enabled && cfg.imageEngine !== 'local') {
+    const health = await getColabHealth();
+    if (health.reachable && health.image) {
+      try {
+        const result = await colabGenerateImage({
+          prompt: params.prompt,
+          negativePrompt: params.negativePrompt,
+          width: params.width,
+          height: params.height,
+          steps: params.steps,
+          seed: params.seed,
+          timeoutMs: 180_000,
+        });
+        return {
+          buffer: result.buffer,
+          mime: result.mime,
+          width: params.width,
+          height: params.height,
+          motor: 'colab',
+          latencyMs: result.latencyMs,
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        fallbackReason = msg;
+        colabLogOnce('image-error', `Fallo /image del Colab (${msg}); sigo con sd-turbo local.`);
+        invalidateColabHealth();
+      }
+    } else {
+      fallbackReason = health.error || 'Colab sin pipeline de imagen cargado';
+    }
+  } else {
+    fallbackReason = cfg.enabled ? 'COLAB_IMAGE_ENGINE=local' : 'COLAB_MEDIA_ENABLED=false';
+  }
+
   const startedAt = Date.now();
   const localRes = await fetch(`${LOCAL_MEDIA_BASE}/api/image/generate`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      prompt: promptParts.prompt,
-      negative_prompt: promptParts.negativePrompt,
-      width: 512,
-      height: 640,
-      steps: 4,
-      seed,
+      prompt: params.prompt,
+      negative_prompt: params.negativePrompt,
+      width: params.width,
+      height: params.height,
+      steps: params.steps,
+      seed: params.seed,
     }),
     signal: AbortSignal.timeout(LOCAL_MEDIA_TIMEOUT_MS),
   });
@@ -317,14 +407,41 @@ async function runGalleryJob(job: GalleryJob): Promise<GaleriaItem> {
   if (!sourcePath.startsWith(PHOTOS_DIR + path.sep) || !fs.existsSync(sourcePath)) {
     throw new Error('La imagen generada no se encontró en disco.');
   }
+  return {
+    buffer: fs.readFileSync(sourcePath),
+    mime: sourceFilename.toLowerCase().endsWith('.webp') ? 'image/webp' : 'image/png',
+    width: Number(localJson.width) || params.width,
+    height: Number(localJson.height) || params.height,
+    motor: 'sd-turbo',
+    latencyMs: Date.now() - startedAt,
+    fallbackReason,
+  };
+}
+
+async function runGalleryJob(job: GalleryJob): Promise<GaleriaItem> {
+  const promptParts = buildGalleryPrompt({
+    character: job.character,
+    scene: job.scene,
+    request: job.request,
+  });
+  const seed = gallerySeedFor(job.personajeId);
+  const startedAt = Date.now();
+  const generated = await generateImageWithFallback({
+    prompt: promptParts.prompt,
+    negativePrompt: promptParts.negativePrompt,
+    width: 640,
+    height: 832,
+    steps: 6,
+    seed,
+  });
 
   const slug = safePersonajeSlug(job.personajeId);
   const dir = path.resolve(MEDIA_DIR, slug);
   fs.mkdirSync(dir, { recursive: true });
   const id = `img_${slug}_${Date.now().toString(36)}`;
-  const filename = `${id}.png`;
+  const filename = `${id}${extFromMediaMime(generated.mime)}`;
   const target = path.resolve(dir, filename);
-  fs.copyFileSync(sourcePath, target);
+  fs.writeFileSync(target, generated.buffer);
 
   const item: GaleriaItem = {
     id,
@@ -335,17 +452,21 @@ async function runGalleryJob(job: GalleryJob): Promise<GaleriaItem> {
     negativePrompt: promptParts.negativePrompt,
     archivo: path.relative(DATA_DIR, target),
     url: `/api/galeria/file/${encodeURIComponent(slug)}/${encodeURIComponent(filename)}`,
-    width: Number(localJson.width) || 512,
-    height: Number(localJson.height) || 640,
+    width: generated.width,
+    height: generated.height,
     seed,
-    modelo: 'sd-turbo',
+    modelo: generated.motor === 'colab' ? 'colab-gpu' : 'sd-turbo',
+    motor: generated.motor,
+    tipo: 'photo',
     trigger: 'explicit',
     etiqueta: promptParts.etiqueta,
     createdAt: new Date().toISOString(),
   };
   registerGaleriaItem(item);
   console.log(
-    `[galeria] ${job.personajeId} -> ${filename} (${Date.now() - startedAt}ms, seed ${seed})`
+    `[galeria] ${job.personajeId} -> ${filename} motor=${generated.motor}` +
+      ` (${Date.now() - startedAt}ms, seed ${seed})` +
+      (generated.fallbackReason ? ` fallback: ${generated.fallbackReason}` : '')
   );
   return item;
 }
@@ -377,6 +498,190 @@ async function pumpGalleryQueue(): Promise<void> {
   } finally {
     galleryWorkerRunning = false;
   }
+}
+
+/* ---------------------------------------------------------------------------
+   Video corto por GPU del Colab (49 frames / 16 fps ≈ 3 s, vertical 9:16).
+   Cola de un solo worker: el Colab tiene una sola T4 y no conviene paralelizar.
+--------------------------------------------------------------------------- */
+
+const COLAB_VIDEO_FRAMES = 49;
+const COLAB_VIDEO_FPS = 16;
+const COLAB_VIDEO_MAX_QUEUE_PER_CHAR = 1;
+
+export interface ColabVideoJob {
+  id: string;
+  status: 'queued' | 'generating' | 'done' | 'error';
+  personajeId: string;
+  personajeNombre: string;
+  mensajeId?: string;
+  prompt: string;
+  createdAt: number;
+  startedAt?: number;
+  finishedAt?: number;
+  error?: string;
+  requestEtiqueta?: string;
+  item?: GaleriaItem;
+}
+
+const colabVideoJobs = new Map<string, ColabVideoJob>();
+const colabVideoQueue: string[] = [];
+let colabVideoWorkerRunning = false;
+
+function buildVideoPrompt(params: {
+  character: CharacterCard;
+  scene: SceneState;
+  request: ReturnType<typeof parseVideoRequest>;
+}): string {
+  const { character, scene, request } = params;
+  const name = (character.name || 'Personaje').trim() || 'Personaje';
+  const desc =
+    (typeof character.description === 'string' ? character.description : '')
+      .replace(/\{\{char\}\}/gi, name)
+      .replace(/\{\{user\}\}/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 260) || `${name}, persona adulta de apariencia natural`;
+  const lugar = request.lugar || scene.lugarActual || 'interior cotidiano';
+  const ropa = request.ropa || scene.ropaActual || 'ropa casual';
+  const accion = request.accion || 'mirando a cámara, respirando y moviéndose con naturalidad';
+  return [
+    `Video vertical de celular, realista, de ${name}. Apariencia estable: ${desc}. La misma persona de las fotos, rostro y rasgos consistentes, tonos de piel naturales.`,
+    `Acción: ${accion}.`,
+    `Encuadre: ${request.shot}.`,
+    `Lugar: ${lugar}. Vestimenta: ${ropa}.`,
+    `Iluminación natural suave, cámara en mano con micro movimiento, textura de piel real.`,
+    `Sin texto, sin letras, sin marcas de agua, sin manos deformes.`,
+  ].join(' ');
+}
+
+function makeVideoPoster(mp4Path: string, posterPath: string): boolean {
+  try {
+    const result = spawnSync(
+      'ffmpeg',
+      ['-y', '-ss', '0.2', '-i', mp4Path, '-frames:v', '1', '-q:v', '3', posterPath],
+      { timeout: 25_000, stdio: 'ignore' }
+    );
+    return result.status === 0 && fs.existsSync(posterPath) && fs.statSync(posterPath).size > 0;
+  } catch (err) {
+    console.warn('[video] no se pudo generar la miniatura:', err instanceof Error ? err.message : String(err));
+    return false;
+  }
+}
+
+async function runVideoJob(job: ColabVideoJob): Promise<GaleriaItem> {
+  const startedAt = Date.now();
+  const result = await colabGenerateVideo({
+    prompt: job.prompt,
+    frames: COLAB_VIDEO_FRAMES,
+    fps: COLAB_VIDEO_FPS,
+    width: 480,
+    height: 832,
+    timeoutMs: 300_000,
+  });
+  const slug = safePersonajeSlug(job.personajeId);
+  const dir = path.resolve(MEDIA_DIR, slug);
+  fs.mkdirSync(dir, { recursive: true });
+  const id = `vid_${slug}_${Date.now().toString(36)}`;
+  const ext = result.mime.includes('webm') ? '.webm' : result.mime.includes('quicktime') ? '.mov' : '.mp4';
+  const filename = `${id}${ext}`;
+  const target = path.resolve(dir, filename);
+  fs.writeFileSync(target, result.buffer);
+
+  let poster: string | undefined;
+  let posterUrl: string | undefined;
+  if (ext === '.mp4') {
+    const posterName = `${id}.jpg`;
+    const posterPath = path.resolve(dir, posterName);
+    if (makeVideoPoster(target, posterPath)) {
+      poster = path.relative(DATA_DIR, posterPath);
+      posterUrl = `/api/galeria/file/${encodeURIComponent(slug)}/${encodeURIComponent(posterName)}`;
+    }
+  }
+
+  const item: GaleriaItem = {
+    id,
+    personajeId: job.personajeId,
+    mensajeId: job.mensajeId,
+    prompt: job.prompt,
+    archivo: path.relative(DATA_DIR, target),
+    url: `/api/galeria/file/${encodeURIComponent(slug)}/${encodeURIComponent(filename)}`,
+    width: 480,
+    height: 832,
+    modelo: 'colab-gpu',
+    motor: 'colab',
+    tipo: 'video',
+    poster,
+    posterUrl,
+    durationSec: Number((COLAB_VIDEO_FRAMES / COLAB_VIDEO_FPS).toFixed(2)),
+    fps: COLAB_VIDEO_FPS,
+    frames: COLAB_VIDEO_FRAMES,
+    trigger: 'explicit',
+    etiqueta: job.requestEtiqueta || 'video',
+    createdAt: new Date().toISOString(),
+  } as GaleriaItem;
+  registerGaleriaItem(item);
+  console.log(
+    `[video] ${job.personajeId} -> ${filename} motor=colab (${Date.now() - startedAt}ms, ` +
+      `${(result.buffer.length / 1024).toFixed(0)} KB)`
+  );
+  return item;
+}
+
+async function pumpColabVideoQueue(): Promise<void> {
+  if (colabVideoWorkerRunning) return;
+  colabVideoWorkerRunning = true;
+  try {
+    while (colabVideoQueue.length > 0) {
+      const id = colabVideoQueue.shift()!;
+      const job = colabVideoJobs.get(id);
+      if (!job || job.status !== 'queued') continue;
+      job.status = 'generating';
+      job.startedAt = Date.now();
+      try {
+        job.item = await runVideoJob(job);
+        job.status = 'done';
+      } catch (err) {
+        job.status = 'error';
+        job.error = err instanceof Error ? err.message : String(err);
+        console.error('[video] job failed:', job.error);
+        invalidateColabHealth();
+      } finally {
+        job.finishedAt = Date.now();
+        setTimeout(() => colabVideoJobs.delete(id), 15 * 60 * 1000);
+      }
+    }
+  } finally {
+    colabVideoWorkerRunning = false;
+  }
+}
+
+function publicVideoJob(job: ColabVideoJob): Record<string, unknown> {
+  // Mismo vocabulario que MediaJobState para reutilizar el polling del cliente.
+  const status =
+    job.status === 'queued'
+      ? 'pending'
+      : job.status === 'generating'
+        ? 'processing'
+        : job.status;
+  return {
+    id: job.id,
+    status,
+    kind: 'video',
+    personajeId: job.personajeId,
+    url: job.item?.url || null,
+    mediaId: job.item?.id || null,
+    poster: job.item?.posterUrl || null,
+    caption: job.item ? 'Video recién grabado para vos.' : null,
+    durationSec: job.item?.durationSec || COLAB_VIDEO_FRAMES / COLAB_VIDEO_FPS,
+    frames: COLAB_VIDEO_FRAMES,
+    fps: COLAB_VIDEO_FPS,
+    mime: 'video/mp4',
+    motor: 'colab',
+    item: job.item || null,
+    error: job.error || null,
+    elapsedMs: (job.finishedAt || Date.now()) - (job.startedAt || job.createdAt),
+  };
 }
 
 /* ---------------------------------------------------------------------------
@@ -3724,7 +4029,7 @@ async function startServer(): Promise<void> {
   app.get('/api/galeria/file/:personajeId/:filename', (req: Request, res: Response) => {
     const slug = safePersonajeSlug(String(req.params.personajeId || ''));
     const filename = path.basename(String(req.params.filename || '').trim());
-    if (!/^[a-zA-Z0-9_-]+\.(png|jpe?g|webp)$/i.test(filename)) {
+    if (!/^[a-zA-Z0-9_-]+\.(png|jpe?g|webp|mp4|webm|mov)$/i.test(filename)) {
       res.status(400).json({ ok: false, error: 'Nombre de archivo inválido.' });
       return;
     }
@@ -3735,12 +4040,19 @@ async function startServer(): Promise<void> {
       return;
     }
     const lower = filename.toLowerCase();
-    const mime = lower.endsWith('.jpg') || lower.endsWith('.jpeg')
-      ? 'image/jpeg'
-      : lower.endsWith('.webp')
-        ? 'image/webp'
-        : 'image/png';
+    const mime = lower.endsWith('.mp4')
+      ? 'video/mp4'
+      : lower.endsWith('.webm')
+        ? 'video/webm'
+        : lower.endsWith('.mov')
+          ? 'video/quicktime'
+          : lower.endsWith('.jpg') || lower.endsWith('.jpeg')
+            ? 'image/jpeg'
+            : lower.endsWith('.webp')
+              ? 'image/webp'
+              : 'image/png';
     res.setHeader('Content-Type', mime);
+    res.setHeader('Accept-Ranges', 'bytes');
     res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
     res.sendFile(fullPath);
   });
@@ -4471,71 +4783,10 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
   });
 
   /* ---------------------------------------------------------------------------
-     Medios por OpenRouter (imagen / video / avatar animado).
-     Ver docs/openrouter-medios.md para la forma real de la API (probada contra
-     la cuenta real el 2026-12-13). El proveedor legacy (Automatic1111 /
-     AnimateDiff) sigue disponible como alternativa.
+     Medios locales / GPU Colab (imagen / video).
   --------------------------------------------------------------------------- */
 
-  const OPENROUTER_MEDIA_IMAGE_MODEL_DEFAULT = 'google/gemini-3.1-flash-image';
-  const OPENROUTER_MEDIA_VIDEO_MODEL_DEFAULT = 'google/gemini-omni-1.2-flash';
-  const OPENROUTER_VIDEO_MAX_BYTES = 48_000_000;
   const PROMPT_PROFILES_FILE = path.resolve(DATA_DIR, 'prompt-profiles.json');
-
-  const getOpenRouterKey = (): string =>
-    (process.env.OPENROUTER_API_KEY || '').trim();
-
-  const openRouterHeaders = (): Record<string, string> => ({
-    Authorization: `Bearer ${getOpenRouterKey()}`,
-    'Content-Type': 'application/json',
-    'HTTP-Referer': process.env.APP_URL?.trim() || 'https://st.laclaveargentina.shop',
-    'X-Title': 'SillyTavern 2',
-  });
-
-  // Traduce un error HTTP de OpenRouter a un mensaje legible en español.
-  const describeOpenRouterError = (status: number, rawBody: string): string => {
-    let detail = '';
-    try {
-      const parsed = JSON.parse(rawBody) as {
-        error?: { message?: string; code?: number | string };
-      };
-      detail = parsed?.error?.message || '';
-    } catch {
-      detail = rawBody.slice(0, 240);
-    }
-    const low = detail.toLowerCase();
-    if (status === 402 || /insufficient credits|requires at least \$1\.00/i.test(detail)) {
-      return 'OpenRouter no tiene saldo para imagen/video: la cuenta está en plan gratis ($0) y el modelo exige al menos US$ 1 de crédito cargado. Cargá créditos en https://openrouter.ai/settings/credits y reintentá.';
-    }
-    if (status === 401 || status === 403) {
-      return `OpenRouter rechazó la clave (HTTP ${status}). Revisá OPENROUTER_API_KEY en el .env del panel.${detail ? ` Detalle: ${detail.slice(0, 160)}` : ''}`;
-    }
-    if (status === 429) {
-      return 'OpenRouter devolvió 429: límite de pedidos alcanzado. Esperá unos segundos y reintentá.';
-    }
-    if (status === 404 && /model/i.test(detail)) {
-      return `OpenRouter no reconoce el modelo pedido.${detail ? ` ${detail.slice(0, 200)}` : ''}`;
-    }
-    return `OpenRouter devolvió HTTP ${status}${detail ? `: ${detail.slice(0, 240)}` : '.'}`;
-  };
-
-  type OrCallResult = { ok: boolean; status: number; body: string; ms: number };
-
-  const openRouterCall = async (
-    endpoint: string,
-    payload: unknown,
-    timeoutMs = 180_000
-  ): Promise<OrCallResult> => {
-    const started = Date.now();
-    const response = await fetch(`${OPENROUTER_API_BASE_URL}${endpoint}`, {
-      method: 'POST',
-      headers: openRouterHeaders(),
-      body: JSON.stringify(payload ?? {}),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    const body = await response.text();
-    return { ok: response.ok, status: response.status, body, ms: Date.now() - started };
-  };
 
   // Perfiles de rol: fuente de verdad = data/prompt-profiles.json (no se genera acá).
   type PromptProfile = {
@@ -4606,406 +4857,6 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
     );
   };
 
-  const openRouterModelFor = (
-    kind: 'image' | 'video',
-    explicit?: string
-  ): string => {
-    const fromBody = (explicit || '').trim();
-    if (fromBody) return fromBody;
-    const envName =
-      kind === 'image' ? 'OPENROUTER_IMAGE_MODEL' : 'OPENROUTER_VIDEO_MODEL';
-    const fromEnv = (process.env[envName] || '').trim();
-    if (fromEnv) return fromEnv;
-    return kind === 'image'
-      ? OPENROUTER_MEDIA_IMAGE_MODEL_DEFAULT
-      : OPENROUTER_MEDIA_VIDEO_MODEL_DEFAULT;
-  };
-
-  const isOpenRouterMediaAvailable = (): boolean => getOpenRouterKey().length > 0;
-
-  const parseDataUrl = (
-    input: string
-  ): { buffer: Buffer; mime: string } | null => {
-    const match = (input || '').match(/^data:([^;]+);base64,(.*)$/s);
-    if (!match) return null;
-    const buffer = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
-    if (!buffer.length) return null;
-    return { buffer, mime: match[1].toLowerCase() };
-  };
-
-  // Resuelve una URL interna del panel (/api/avatars/file/x.png, /api/photos/...)
-  // o un data URL a bytes, para poder mandarla a OpenRouter como frame/reference.
-  const resolveLocalImageBytes = (
-    raw?: string,
-    fallbackBase64?: string
-  ): { buffer: Buffer; mime: string } | null => {
-    if (fallbackBase64 && fallbackBase64.trim()) {
-      const direct = parseDataUrl(fallbackBase64.trim());
-      if (direct) return direct;
-      const bare = fallbackBase64.replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
-      const buf = Buffer.from(bare, 'base64');
-      if (buf.length >= 64) return { buffer: buf, mime: 'image/png' };
-    }
-    const src = (raw || '').trim();
-    if (!src) return null;
-    const asData = parseDataUrl(src);
-    if (asData) return asData;
-    let pathname = src;
-    try {
-      if (/^https?:\/\//i.test(src)) pathname = new URL(src).pathname;
-    } catch {
-      pathname = src;
-    }
-    const clean = path.basename(decodeURIComponent(pathname.split('?')[0] || ''));
-    if (!clean) return null;
-    const candidates: Array<{ dir: string; mime: string }> = [];
-    if (/\.(png|jpe?g|webp)$/i.test(clean)) {
-      candidates.push(
-        { dir: AVATARS_DIR, mime: '' },
-        { dir: PHOTOS_DIR, mime: '' },
-        { dir: path.resolve(process.cwd(), 'public'), mime: '' },
-        // Avatares de personajes preset: viven en el fuente y, si el build los
-        // copia, tambien bajo dist/assets/images.
-        { dir: path.resolve(process.cwd(), 'src/assets/images'), mime: '' },
-        { dir: path.resolve(process.cwd(), 'dist/assets/images'), mime: '' }
-      );
-    }
-    for (const candidate of candidates) {
-      const full = path.join(candidate.dir, clean);
-      if (fs.existsSync(full)) {
-        const lower = clean.toLowerCase();
-        const mime = lower.endsWith('.png')
-          ? 'image/png'
-          : lower.endsWith('.webp')
-            ? 'image/webp'
-            : 'image/jpeg';
-        return { buffer: fs.readFileSync(full), mime };
-      }
-    }
-    return null;
-  };
-
-  const extFromMime = (mime: string): string => {
-    const m = (mime || '').toLowerCase();
-    if (m.includes('jpeg') || m.includes('jpg')) return '.jpg';
-    if (m.includes('webp')) return '.webp';
-    if (m.includes('gif')) return '.gif';
-    if (m.includes('mp4')) return '.mp4';
-    if (m.includes('webm')) return '.webm';
-    return '.png';
-  };
-
-  // Extrae la imagen del payload de /api/v1/images o de un chat/completions.
-  const extractOpenRouterImage = (
-    raw: string
-  ): { b64: string; mime: string } | null => {
-    let parsed: any = null;
-    try {
-      parsed = JSON.parse(raw);
-    } catch {
-      return null;
-    }
-    const fromItem = (item: any): { b64: string; mime: string } | null => {
-      if (!item || typeof item !== 'object') return null;
-      const b64 = typeof item.b64_json === 'string' ? item.b64_json : '';
-      if (b64) return { b64, mime: typeof item.media_type === 'string' ? item.media_type : 'image/png' };
-      const url = item?.image_url?.url || item?.url || '';
-      if (typeof url === 'string' && url) {
-        const dataUrl = parseDataUrl(url);
-        if (dataUrl) return { b64: dataUrl.buffer.toString('base64'), mime: dataUrl.mime };
-      }
-      return null;
-    };
-    if (Array.isArray(parsed?.data)) {
-      for (const item of parsed.data) {
-        const hit = fromItem(item);
-        if (hit) return hit;
-      }
-    }
-    const message = parsed?.choices?.[0]?.message;
-    if (message) {
-      if (Array.isArray(message.images)) {
-        for (const item of message.images) {
-          const hit = fromItem(item);
-          if (hit) return hit;
-        }
-      }
-      if (Array.isArray(message.content)) {
-        for (const part of message.content) {
-          if (part?.type === 'image_url' || part?.image_url) {
-            const hit = fromItem(part);
-            if (hit) return hit;
-          }
-        }
-      }
-    }
-    return null;
-  };
-
-  /* ------------------------ trabajos de video (async) ------------------------ */
-
-  type MediaJobStatus = 'pending' | 'processing' | 'done' | 'error';
-  type MediaJob = {
-    id: string;
-    kind: 'video' | 'avatar-video';
-    status: MediaJobStatus;
-    createdAt: number;
-    updatedAt: number;
-    url?: string;
-    mediaId?: string;
-    caption?: string;
-    engine?: string;
-    error?: string;
-    costUsd?: number | null;
-    remoteId?: string;
-    attempt?: number;
-  };
-
-  const mediaJobs = new Map<string, MediaJob>();
-
-  const pruneMediaJobs = (): void => {
-    const cutoff = Date.now() - 60 * 60 * 1000;
-    for (const [id, job] of mediaJobs) {
-      if (job.updatedAt < cutoff) mediaJobs.delete(id);
-    }
-  };
-
-  const publicJob = (job: MediaJob) => ({
-    id: job.id,
-    kind: job.kind,
-    status: job.status,
-    url: job.url,
-    mediaId: job.mediaId,
-    caption: job.caption,
-    engine: job.engine,
-    error: job.error,
-    costUsd: job.costUsd ?? null,
-    elapsedMs: Date.now() - job.createdAt,
-  });
-
-  const saveVideoBuffer = (
-    buffer: Buffer,
-    mime: string
-  ): { mediaId: string; url: string } => {
-    const ext = extFromMime(mime || 'video/mp4').startsWith('.mp4') ||
-      extFromMime(mime).startsWith('.webm')
-      ? extFromMime(mime)
-      : '.mp4';
-    ensureDataDirs();
-    const mediaId = `video_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
-    const filename = `${mediaId}${ext}`;
-    const fullPath = path.resolve(VIDEOS_DIR, filename);
-    if (!fullPath.startsWith(VIDEOS_DIR + path.sep)) {
-      throw new Error('Ruta de archivo de video inválida.');
-    }
-    fs.writeFileSync(fullPath, buffer);
-    return { mediaId, url: `/api/videos/file/${encodeURIComponent(filename)}` };
-  };
-
-  const downloadOpenRouterVideo = async (
-    remoteId: string,
-    unsignedUrls: unknown
-  ): Promise<{ buffer: Buffer; mime: string }> => {
-    const candidates: string[] = [];
-    if (Array.isArray(unsignedUrls)) {
-      for (const entry of unsignedUrls) {
-        if (typeof entry === 'string' && entry) candidates.push(entry);
-      }
-    }
-    candidates.push(
-      `${OPENROUTER_API_BASE_URL}/videos/${encodeURIComponent(remoteId)}/content?index=0`
-    );
-    let lastError = '';
-    for (const url of candidates) {
-      try {
-        const response = await fetch(url, {
-          headers: { Authorization: `Bearer ${getOpenRouterKey()}` },
-          signal: AbortSignal.timeout(240_000),
-        });
-        if (!response.ok) {
-          lastError = `HTTP ${response.status}`;
-          continue;
-        }
-        const declared = Number(response.headers.get('content-length') || 0);
-        if (declared > OPENROUTER_VIDEO_MAX_BYTES) {
-          throw new Error('El video generado supera el límite de 48 MB del panel.');
-        }
-        const arrayBuffer = await response.arrayBuffer();
-        const buffer = Buffer.from(arrayBuffer);
-        if (!buffer.length) {
-          lastError = 'respuesta vacía';
-          continue;
-        }
-        if (buffer.length > OPENROUTER_VIDEO_MAX_BYTES) {
-          throw new Error('El video generado supera el límite de 48 MB del panel.');
-        }
-        const mime =
-          (response.headers.get('content-type') || '').split(';')[0].trim() ||
-          (buffer.subarray(4, 8).toString('ascii') === 'ftyp' ? 'video/mp4' : 'video/mp4');
-        return { buffer, mime };
-      } catch (err) {
-        lastError = err instanceof Error ? err.message : String(err);
-      }
-    }
-    throw new Error(`No se pudo descargar el video desde OpenRouter (${lastError || 'sin detalle'}).`);
-  };
-
-  const runVideoJob = async (
-    job: MediaJob,
-    request: {
-      model: string;
-      prompt: string;
-      duration: number;
-      resolution: string;
-      aspectRatio: string;
-      firstFrame?: { buffer: Buffer; mime: string } | null;
-    }
-  ): Promise<void> => {
-    try {
-      const payload: Record<string, unknown> = {
-        model: request.model,
-        prompt: request.prompt,
-        duration: request.duration,
-        resolution: request.resolution,
-        aspect_ratio: request.aspectRatio,
-      };
-      if (request.firstFrame) {
-        payload.frame_images = [
-          {
-            type: 'image_url',
-            image_url: {
-              url: `data:${request.firstFrame.mime.startsWith('image/') ? request.firstFrame.mime : 'image/png'};base64,${request.firstFrame.buffer.toString('base64')}`,
-            },
-            frame_type: 'first_frame',
-          },
-        ];
-      }
-
-      const submit = await openRouterCall('/videos', payload, 180_000);
-      if (!submit.ok) {
-        job.status = 'error';
-        job.error = describeOpenRouterError(submit.status, submit.body);
-        job.updatedAt = Date.now();
-        return;
-      }
-      let submitJson: any = {};
-      try {
-        submitJson = JSON.parse(submit.body);
-      } catch {
-        submitJson = {};
-      }
-      const remoteId: string =
-        submitJson?.id || submitJson?.generation_id || submitJson?.data?.id || '';
-      if (!remoteId) {
-        job.status = 'error';
-        job.error = 'OpenRouter aceptó el pedido pero no devolvió un id de trabajo.';
-        job.updatedAt = Date.now();
-        return;
-      }
-      job.remoteId = remoteId;
-      job.status = 'processing';
-      job.updatedAt = Date.now();
-
-      const deadline = Date.now() + 9 * 60 * 1000;
-      let pollCount = 0;
-      while (Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 5000));
-        pollCount += 1;
-        job.attempt = pollCount;
-        let pollJson: any = null;
-        try {
-          const pollRes = await fetch(
-            `${OPENROUTER_API_BASE_URL}/videos/${encodeURIComponent(remoteId)}`,
-            {
-              headers: { Authorization: `Bearer ${getOpenRouterKey()}` },
-              signal: AbortSignal.timeout(60_000),
-            }
-          );
-          const pollBody = await pollRes.text();
-          if (!pollRes.ok) {
-            if (pollRes.status === 404) continue;
-            job.status = 'error';
-            job.error = describeOpenRouterError(pollRes.status, pollBody);
-            job.updatedAt = Date.now();
-            return;
-          }
-          pollJson = JSON.parse(pollBody);
-        } catch {
-          continue;
-        }
-        const status = String(pollJson?.status || '').toLowerCase();
-        job.updatedAt = Date.now();
-        if (status === 'completed' || status === 'succeeded' || status === 'success') {
-          const cost = Number(pollJson?.usage?.cost);
-          job.costUsd = Number.isFinite(cost) ? cost : null;
-          const media = await downloadOpenRouterVideo(
-            remoteId,
-            pollJson?.unsigned_urls || pollJson?.output?.unsigned_urls
-          );
-          const saved = saveVideoBuffer(media.buffer, media.mime);
-          job.status = 'done';
-          job.url = saved.url;
-          job.mediaId = saved.mediaId;
-          job.updatedAt = Date.now();
-          return;
-        }
-        if (status === 'failed' || status === 'cancelled' || status === 'expired' || status === 'error') {
-          job.status = 'error';
-          job.error =
-            (typeof pollJson?.error === 'string' && pollJson.error) ||
-            (typeof pollJson?.error?.message === 'string' && pollJson.error.message) ||
-            `OpenRouter informó el trabajo como "${status}".`;
-          job.updatedAt = Date.now();
-          return;
-        }
-        job.status = 'processing';
-      }
-      job.status = 'error';
-      job.error =
-        'El video tardó más de 9 minutos y se cortó la espera. Reintentá con un clip más corto (4-5 s) o resolución 360p/720p.';
-      job.updatedAt = Date.now();
-    } catch (err) {
-      job.status = 'error';
-      job.error =
-        err instanceof Error ? err.message : 'Falló la generación de video en OpenRouter.';
-      job.updatedAt = Date.now();
-    }
-  };
-
-  const createVideoJob = (opts: {
-    kind: 'video' | 'avatar-video';
-    caption?: string;
-    engine?: string;
-    model: string;
-    prompt: string;
-    duration: number;
-    resolution: string;
-    aspectRatio: string;
-    firstFrame?: { buffer: Buffer; mime: string } | null;
-  }): MediaJob => {
-    pruneMediaJobs();
-    const job: MediaJob = {
-      id: `vjob_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
-      kind: opts.kind,
-      status: 'pending',
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-      caption: opts.caption,
-      engine: opts.engine,
-      error: undefined,
-    };
-    mediaJobs.set(job.id, job);
-    void runVideoJob(job, {
-      model: opts.model,
-      prompt: opts.prompt,
-      duration: opts.duration,
-      resolution: opts.resolution,
-      aspectRatio: opts.aspectRatio,
-      firstFrame: opts.firstFrame || null,
-    });
-    return job;
-  };
-
   // GET /api/prompt-profiles — devuelve el JSON tal cual (cacheado por mtime).
   app.get('/api/prompt-profiles', (_req: Request, res: Response) => {
     if (!fs.existsSync(PROMPT_PROFILES_FILE)) {
@@ -5028,110 +4879,53 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
     res.json(data);
   });
 
-  // GET /api/media/status — diagnóstico del proveedor de medios.
+  // GET /api/media/status — estado real de los motores locales / Colab.
   app.get('/api/media/status', async (_req: Request, res: Response) => {
-    // Proveedor 'local': solo se consulta el adaptador de la VPS (sin OpenRouter
-    // ni saldo). Si el adaptador responde, imagen y video quedan disponibles.
-    let configuredProvider = 'openrouter';
+    let localHealth: any = null;
     try {
-      const { settingsFile } = getScopedFiles(
-        res.locals.telegramUserId as number | undefined
-      );
-      if (fs.existsSync(settingsFile)) {
-        const parsed = JSON.parse(fs.readFileSync(settingsFile, 'utf-8'));
-        const nested =
-          parsed && typeof parsed === 'object' && parsed.settings && typeof parsed.settings === 'object'
-            ? parsed.settings
-            : parsed;
-        const value = nested?.chatConfig?.mediaProvider;
-        if (typeof value === 'string' && value.trim()) configuredProvider = value.trim();
-      }
-    } catch {
-      configuredProvider = 'openrouter';
-    }
-    if (configuredProvider === 'local') {
-      let localHealth: any = null;
-      try {
-        const probe = await fetch(`${LOCAL_MEDIA_BASE}/health`, {
-          signal: AbortSignal.timeout(4000),
-        });
-        if (probe.ok) localHealth = await probe.json().catch(() => null);
-      } catch {
-        localHealth = null;
-      }
-      const imageOk = Boolean(localHealth?.image);
-      const videoOk = Boolean(localHealth?.video);
-      const available = imageOk;
-      res.json({
-        ok: available,
-        available,
-        provider: 'local',
-        hasKey: true,
-        keyOk: imageOk,
-        balanceUsd: null,
-        canGenerateImage: imageOk,
-        canGenerateVideo: imageOk && videoOk,
-        imageModel: 'SD-Turbo local (512x512, 4 pasos, ~35 s)',
-        videoModel: 'Slideshow ffmpeg local (5 s, <1 s de render)',
-        reason: available
-          ? 'Motor local listo: SD-Turbo para imagen y ffmpeg para video.'
-          : 'El adaptador local no responde en 127.0.0.1:8022 (systemctl status local-media).',
+      const probe = await fetch(`${LOCAL_MEDIA_BASE}/health`, {
+        signal: AbortSignal.timeout(4000),
       });
-      return;
+      if (probe.ok) localHealth = await probe.json().catch(() => null);
+    } catch {
+      localHealth = null;
     }
-    const hasKey = isOpenRouterMediaAvailable();
-    let balanceUsd: number | null = null;
-    let keyOk = false;
-    let reason = '';
-    if (hasKey) {
-      try {
-        const response = await fetch(`${OPENROUTER_API_BASE_URL}/credits`, {
-          headers: { Authorization: `Bearer ${getOpenRouterKey()}` },
-          signal: AbortSignal.timeout(15_000),
-        });
-        if (response.ok) {
-          const json: any = await response.json();
-          const total = Number(json?.data?.total_credits);
-          const used = Number(json?.data?.total_usage);
-          if (Number.isFinite(total) && Number.isFinite(used)) {
-            balanceUsd = Number((total - used).toFixed(4));
-          }
-          keyOk = true;
-        } else {
-          reason = describeOpenRouterError(response.status, await response.text());
-        }
-      } catch (err) {
-        reason =
-          err instanceof Error
-            ? `No se pudo consultar el saldo de OpenRouter: ${err.message}`
-            : 'No se pudo consultar el saldo de OpenRouter.';
-      }
-    } else {
-      reason = 'Falta OPENROUTER_API_KEY en el .env del panel.';
-    }
-    if (!reason && balanceUsd !== null && balanceUsd < 1) {
-      reason =
-        'El saldo de OpenRouter es menor a US$ 1: los modelos de imagen y video responden 402 hasta que cargues créditos.';
-    }
-    // Un solo flag para el front: si es false, la UI esconde foto, video y avatar.
-    const available = hasKey && keyOk && (balanceUsd === null || balanceUsd >= 1);
-    const availableReason = available
-      ? ''
-      : hasKey && keyOk && balanceUsd !== null && balanceUsd < 1
-        ? `Medios no disponibles: sin saldo en OpenRouter (US$ ${balanceUsd.toFixed(2)}).`
-        : `Medios no disponibles: ${reason || 'el proveedor no responde.'}`;
+    const localImageOk = Boolean(localHealth?.image);
+    const colab = await describeColabForPanel();
+    const colabImageOk = colab.enabled && colab.health.reachable && colab.health.image;
+    const colabVideoOk = colab.enabled && colab.health.reachable && colab.health.video;
+    const imageOk = colabImageOk || localImageOk;
+    const available = imageOk;
+    const motorImagen = colabImageOk ? 'colab' : localImageOk ? 'sd-turbo' : 'ninguno';
     res.json({
       ok: available,
       available,
-      provider: 'openrouter',
-      hasKey,
-      keyOk,
-      balanceUsd,
-      canGenerateImage: available,
-      canGenerateVideo: available,
-      imageModel: openRouterModelFor('image'),
-      videoModel: openRouterModelFor('video'),
-      reason: available ? 'OpenRouter listo para generar imagen y video.' : availableReason,
+      provider: 'local',
+      hasKey: true,
+      keyOk: imageOk,
+      balanceUsd: null,
+      canGenerateImage: imageOk,
+      canGenerateVideo: colabVideoOk,
+      motorImagen,
+      imageModel: colabImageOk
+        ? 'Colab GPU (Tesla T4, SD-Turbo 6 pasos, fallback local)'
+        : 'SD-Turbo local (512x640, 4 pasos, ~35 s)',
+      videoModel: colabVideoOk
+        ? 'Colab GPU · video 49 frames / 16 fps (≈3 s)'
+        : 'No disponible (video:false en el Colab)',
+      colab: {
+        enabled: colab.enabled,
+        baseUrl: colab.baseUrl,
+        reachable: colab.health.reachable,
+        image: colab.health.image,
+        video: colab.health.video,
+        gpu: colab.health.gpu,
+        error: colab.health.error || null,
+      },
+      reason: available
+        ? `Imagen por ${motorImagen === 'colab' ? 'GPU del Colab' : 'sd-turbo local'}` +
+          (colabVideoOk ? ' · video por GPU del Colab.' : ' · video no disponible (pipeline sin cargar).')
+        : 'Ni el Colab ni el adaptador local responden: revisá la GPU y systemctl status local-media.',
     });
   });
 
@@ -5144,8 +4938,7 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
       trigger?: PhotoTriggerKind;
       mode?: 'scene' | 'portrait';
       imageConfig?: Partial<ImageGenConfig>;
-      mediaProvider?: 'openrouter' | 'legacy' | 'local';
-      openrouterImageModel?: string;
+      mediaProvider?: 'legacy' | 'local';
       promptProfile?: string;
       mediaStyle?: string;
       gallery?: boolean;
@@ -5154,7 +4947,7 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
       aspectRatio?: string;
     };
 
-    if (body.mediaProvider === 'local') {
+    if (body.mediaProvider !== 'legacy') {
       try {
         const char = (body.character || {}) as CharacterCard;
         const mode = body.mode === 'portrait' ? 'portrait' : 'scene';
@@ -5202,30 +4995,27 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
         const width = isPortrait ? 512 : 512;
         const height = isPortrait ? 512 : 640;
         const startedAt = Date.now();
-        const localRes = await fetch(`${LOCAL_MEDIA_BASE}/api/image/generate`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            prompt: finalPrompt,
-            negative_prompt: body.imageConfig?.negativePrompt || '',
-            width,
-            height,
-            steps: 4,
-          }),
-          signal: AbortSignal.timeout(LOCAL_MEDIA_TIMEOUT_MS),
+        // Cadena Colab GPU → sd-turbo local (misma que usa la galería).
+        const generated = await generateImageWithFallback({
+          prompt: finalPrompt,
+          negativePrompt: body.imageConfig?.negativePrompt || '',
+          width,
+          height,
+          steps: 6,
+          seed: gallerySeedFor(char.id || 'anon'),
+          // Pedido local explícito: sin probe al Colab, sin fallbackReason.
+          forceLocal: true,
         });
-        const localJson: any = await localRes.json().catch(() => null);
-        if (!localRes.ok || !localJson?.ok || !localJson?.url) {
-          res.status(502).json({
-            ok: false,
-            error:
-              (localJson && (localJson.error || localJson.detail)) ||
-              `El motor local de imagen falló (HTTP ${localRes.status}).`,
-          });
-          return;
+        ensureDataDirs();
+        const filename = `photo_${Date.now().toString(36)}_${Math.random()
+          .toString(36)
+          .slice(2, 7)}${extFromMediaMime(generated.mime)}`;
+        const fullPath = path.resolve(PHOTOS_DIR, filename);
+        if (!fullPath.startsWith(PHOTOS_DIR + path.sep)) {
+          throw new Error('Ruta de archivo de imagen inválida.');
         }
-        const filename = String(localJson.filename || path.basename(String(localJson.url)));
-        const mediaId = filename.replace(/\.[a-z0-9]+$/i, "");
+        fs.writeFileSync(fullPath, generated.buffer);
+        const mediaId = filename.replace(/\.[a-z0-9]+$/i, '');
 
         // Registro en la galería por personaje (data/galeria.json + data/media/<id>/).
         let galleryItem: GaleriaItem | null = null;
@@ -5235,28 +5025,27 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
             const dir = path.resolve(MEDIA_DIR, slug);
             fs.mkdirSync(dir, { recursive: true });
             const gid = `img_${slug}_${Date.now().toString(36)}`;
-            const gfile = `${gid}.png`;
+            const gfile = `${gid}${extFromMediaMime(generated.mime)}`;
             const gtarget = path.resolve(dir, gfile);
-            const gsource = path.resolve(PHOTOS_DIR, path.basename(filename));
-            if (gsource.startsWith(PHOTOS_DIR + path.sep) && fs.existsSync(gsource)) {
-              fs.copyFileSync(gsource, gtarget);
-              galleryItem = registerGaleriaItem({
-                id: gid,
-                personajeId: char.id,
-                prompt: finalPrompt,
-                promptBase: subject,
-                negativePrompt: body.imageConfig?.negativePrompt || "",
-                archivo: path.relative(DATA_DIR, gtarget),
-                url: `/api/galeria/file/${encodeURIComponent(slug)}/${encodeURIComponent(gfile)}`,
-                width,
-                height,
-                seed: gallerySeedFor(char.id),
-                modelo: "sd-turbo",
-                trigger: localTrigger,
-                etiqueta: mode === "portrait" ? "retrato" : "escena",
-                createdAt: new Date().toISOString(),
-              });
-            }
+            fs.writeFileSync(gtarget, generated.buffer);
+            galleryItem = registerGaleriaItem({
+              id: gid,
+              personajeId: char.id,
+              prompt: finalPrompt,
+              promptBase: subject,
+              negativePrompt: body.imageConfig?.negativePrompt || "",
+              archivo: path.relative(DATA_DIR, gtarget),
+              url: `/api/galeria/file/${encodeURIComponent(slug)}/${encodeURIComponent(gfile)}`,
+              width: generated.width,
+              height: generated.height,
+              seed: gallerySeedFor(char.id),
+              modelo: generated.motor === 'colab' ? 'colab-gpu' : 'sd-turbo',
+              motor: generated.motor,
+              tipo: 'photo',
+              trigger: localTrigger,
+              etiqueta: mode === "portrait" ? "retrato" : "escena",
+              createdAt: new Date().toISOString(),
+            });
           } catch (galleryErr) {
             console.warn(
               "[galeria] no se pudo registrar la foto:",
@@ -5266,18 +5055,20 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
         }
         res.json({
           ok: true,
-          engineUsed: 'local',
-          model: 'sd-turbo',
+          engineUsed: generated.motor === 'colab' ? 'colab' : 'local',
+          motor: generated.motor,
+          model: generated.motor === 'colab' ? 'colab-gpu' : 'sd-turbo',
+          ...(generated.fallbackReason ? { fallbackReason: generated.fallbackReason } : {}),
           latencyMs: Date.now() - startedAt,
           costUsd: 0,
           photo: {
             media_id: mediaId,
             url: `/api/photos/file/${encodeURIComponent(filename)}`,
             caption: caption || undefined,
-            tags: ['local', mode],
+            tags: ['local', mode, generated.motor],
             trigger: localTrigger,
             aspectRatio: isPortrait ? '1:1' : '4:5',
-            model: 'sd-turbo',
+            model: generated.motor === 'colab' ? 'colab-gpu' : 'sd-turbo',
           },
           galleryItem,
         });
@@ -5286,176 +5077,33 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
           ok: false,
           error:
             err instanceof Error
-              ? `No se pudo generar la imagen local: ${err.message}`
+              ? `No se pudo generar la imagen: ${err.message}`
               : 'No se pudo generar la imagen con el motor local.',
         });
       }
       return;
     }
-    if ((body.mediaProvider || 'openrouter') === 'legacy') {
-      res.status(409).json({
-        ok: false,
-        error:
-          'El proveedor de medios está en "legacy". Usá POST /api/photos/generate o cambiá el proveedor a OpenRouter en Configuración → Medios.',
-      });
-      return;
-    }
-    if (!isOpenRouterMediaAvailable()) {
-      res.status(503).json({
-        ok: false,
-        error:
-          'Falta OPENROUTER_API_KEY en el .env del panel: no se puede generar imagen por OpenRouter.',
-      });
-      return;
-    }
-
-    try {
-      const char = (body.character || {}) as CharacterCard;
-      const mode = body.mode === 'portrait' ? 'portrait' : 'scene';
-      const scene = migrateSceneState(body.sceneState, char);
-      const allowedTriggers = new Set<PhotoTriggerKind>([
-        'explicit',
-        'new_place',
-        'milestone',
-        'random',
-      ]);
-      const trigger: PhotoTriggerKind =
-        body.trigger && allowedTriggers.has(body.trigger) ? body.trigger : 'explicit';
-
-      const style = resolveMediaStyle({
-        profileId: body.promptProfile,
-        mediaStyle: body.mediaStyle,
-        fallback: body.imageConfig?.stylePrompt,
-      });
-
-      let subject = (body.prompt || '').trim();
-      let caption = '';
-      if (!subject) {
-        const built = buildCharacterPhotoPrompt({ character: char, sceneState: scene, trigger });
-        subject = built.prompt;
-        caption = built.caption || '';
-      }
-      if (mode === 'portrait') {
-        const description = (typeof char.description === 'string' ? char.description : '')
-          .replace(/\{\{char\}\}/gi, char.name || '')
-          .replace(/\{\{user\}\}/gi, '')
-          .trim()
-          .slice(0, 220);
-        subject = [
-          `close-up portrait of ${char.name || 'the character'}`,
-          description || 'natural expressive face',
-          'head and shoulders, looking at camera, natural expression',
-        ]
-          .filter(Boolean)
-          .join(', ');
-      }
-      const rails = mediaRails();
-      const finalPrompt = [style, subject, rails].filter(Boolean).join(', ');
-
-      const aspectRatio = (body.aspectRatio || '3:4').trim();
-      const payload: Record<string, unknown> = {
-        model: openRouterModelFor('image', body.openrouterImageModel),
-        prompt: finalPrompt,
-        aspect_ratio: aspectRatio,
-        n: 1,
-      };
-      const reference = resolveLocalImageBytes(
-        body.referenceImageUrl || char.avatar || '',
-        body.inputImageBase64
-      );
-      if (reference) {
-        payload.input_references = [
-          {
-            type: 'image_url',
-            image_url: {
-              url: `data:${reference.mime};base64,${reference.buffer.toString('base64')}`,
-            },
-          },
-        ];
-      }
-
-      const attempt = await openRouterCall('/images', payload, 240_000);
-      if (!attempt.ok) {
-        res.status(attempt.status === 402 ? 402 : attempt.status >= 500 ? 502 : attempt.status).json({
-          ok: false,
-          code: attempt.status === 402 ? 'SIN_SALDO' : 'OPENROUTER_ERROR',
-          error: describeOpenRouterError(attempt.status, attempt.body),
-        });
-        return;
-      }
-      const image = extractOpenRouterImage(attempt.body);
-      if (!image) {
-        res.status(502).json({
-          ok: false,
-          error: 'OpenRouter respondió 200 pero sin imagen en el cuerpo. Probá otro modelo de imagen.',
-        });
-        return;
-      }
-      const buffer = Buffer.from(image.b64, 'base64');
-      if (buffer.length < 1024) {
-        res.status(502).json({
-          ok: false,
-          error: 'La imagen devuelta por OpenRouter está vacía o dañada.',
-        });
-        return;
-      }
-      ensureDataDirs();
-      const mediaId = `photo_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
-      const filename = `${mediaId}${extFromMime(image.mime)}`;
-      const fullPath = path.resolve(PHOTOS_DIR, filename);
-      if (!fullPath.startsWith(PHOTOS_DIR + path.sep)) {
-        throw new Error('Ruta de archivo de imagen inválida.');
-      }
-      fs.writeFileSync(fullPath, buffer);
-
-      let costUsd: number | null = null;
-      try {
-        const parsed = JSON.parse(attempt.body) as { usage?: { cost?: number } };
-        if (typeof parsed?.usage?.cost === 'number') costUsd = parsed.usage.cost;
-      } catch {
-        costUsd = null;
-      }
-
-      res.json({
-        ok: true,
-        engineUsed: 'openrouter',
-        model: payload.model,
-        latencyMs: attempt.ms,
-        costUsd,
-        photo: {
-          media_id: mediaId,
-          url: `/api/photos/file/${encodeURIComponent(filename)}`,
-          caption: caption || undefined,
-          tags: ['openrouter', mode],
-          trigger,
-          aspectRatio,
-          model: payload.model,
-        },
-      });
-    } catch (err) {
-      res.status(502).json({
-        ok: false,
-        error:
-          err instanceof Error
-            ? `No se pudo generar la imagen: ${err.message}`
-            : 'No se pudo generar la imagen con OpenRouter.',
-      });
-    }
+    res.status(409).json({
+      ok: false,
+      error:
+        'El proveedor de medios está en "legacy". Usá POST /api/photos/generate o cambiá el proveedor a Local/Colab en Configuración → Medios.',
+    });
   });
 
-  // POST /api/video/generate — rama OpenRouter. Si el proveedor es legacy,
-  // deja pasar el pedido al handler Automatic1111/AnimateDiff de más abajo.
+  // POST /api/video/generate — video por GPU Colab, slideshow local o legacy (AnimateDiff).
   app.post('/api/video/generate', async (req: Request, res: Response, next: NextFunction) => {
     const body = (req.body || {}) as {
-      mediaProvider?: 'openrouter' | 'legacy' | 'local';
-      provider?: 'openrouter' | 'legacy';
+      mediaProvider?: 'legacy' | 'local' | 'colab' | 'local-slideshow';
+      provider?: 'legacy' | 'colab';
+      personajeId?: string;
+      mensajeUsuario?: string;
+      mensajeId?: string;
       prompt?: string;
       character?: Partial<CharacterCard>;
       sceneState?: Partial<SceneState>;
       trigger?: PhotoTriggerKind;
       imageConfig?: Partial<ImageGenConfig>;
       videoEndpointUrl?: string;
-      openrouterVideoModel?: string;
       promptProfile?: string;
       mediaStyle?: string;
       initImageBase64?: string;
@@ -5467,7 +5115,88 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
     };
 
     const requestedProvider = (body.mediaProvider || body.provider || '').trim();
-    if (requestedProvider === 'local') {
+
+    // 'colab' (y 'local', que ahora significa "GPU del Colab con fallback de
+    // imagen") usa POST /video del Colab: 49 frames / 16 fps vertical.
+    if (requestedProvider !== 'legacy' && requestedProvider !== 'local-slideshow') {
+      const cfg = getColabConfig();
+      const health = cfg.enabled ? await getColabHealth() : null;
+      if (!cfg.enabled || !health?.reachable || !health.video) {
+        res.status(503).json({
+          ok: false,
+          available: false,
+          provider: 'colab',
+          motivos: {
+            enabled: cfg.enabled,
+            reachable: Boolean(health?.reachable),
+            videoPipeline: Boolean(health?.video),
+            detalle: health?.error || (health ? 'video:false en /health' : 'Colab deshabilitado'),
+          },
+          mensajeAmable:
+            'No puedo grabar video ahora. ¿Te mando una foto mientras tanto?',
+          error:
+            'El pipeline de video del Colab no está disponible (video:false o servicio caído).',
+        });
+        return;
+      }
+
+      const char = (body.character || {}) as CharacterCard;
+      const charId = String(char.id || body.personajeId || '').trim();
+      if (!charId) {
+        res.status(400).json({ ok: false, error: 'Falta el personaje para generar el video.' });
+        return;
+      }
+      const inFlight = Array.from(colabVideoJobs.values()).filter(
+        (j) => j.personajeId === charId && (j.status === 'queued' || j.status === 'generating')
+      );
+      if (inFlight.length >= COLAB_VIDEO_MAX_QUEUE_PER_CHAR) {
+        res.status(429).json({
+          ok: false,
+          error: 'Ya se está grabando un video de este personaje. Esperá a que termine.',
+          jobId: inFlight[0]?.id || null,
+        });
+        return;
+      }
+
+      try {
+        const scene = migrateSceneState(body.sceneState, char);
+        const request = parseVideoRequest(body.mensajeUsuario || body.prompt || '');
+        const prompt = buildVideoPrompt({ character: char, scene, request });
+        const jobId = `vjob_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+        const job: ColabVideoJob = {
+          id: jobId,
+          status: 'queued',
+          personajeId: charId,
+          personajeNombre: char.name || charId,
+          mensajeId: body.mensajeId,
+          prompt,
+          createdAt: Date.now(),
+          requestEtiqueta: request.etiqueta,
+        };
+        colabVideoJobs.set(jobId, job);
+        colabVideoQueue.push(jobId);
+        void pumpColabVideoQueue();
+        res.status(202).json({
+          ok: true,
+          provider: 'colab',
+          jobId,
+          status: 'queued',
+          statusUrl: `/api/video/job/${jobId}`,
+          frames: COLAB_VIDEO_FRAMES,
+          fps: COLAB_VIDEO_FPS,
+          estimatedSeconds: 80,
+          prompt,
+        });
+      } catch (err) {
+        res.status(500).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'No se pudo encolar el video.',
+        });
+      }
+      return;
+    }
+
+    if (requestedProvider === 'local-slideshow') {
       try {
         const char = (body.character || {}) as CharacterCard;
         const scene = migrateSceneState(body.sceneState, char);
@@ -5551,177 +5280,38 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
       }
       return;
     }
-    // Con clave de OpenRouter presente, el default es OpenRouter. Solo se cae al
-    // camino Automatic1111/AnimateDiff si el cliente pide 'legacy' explícito.
-    const legacyRequested =
-      requestedProvider === 'legacy' ||
-      (requestedProvider === '' && !isOpenRouterMediaAvailable());
-    if (legacyRequested) {
-      next();
-      return;
-    }
-
-    try {
-      const char = (body.character || {}) as CharacterCard;
-      const scene = migrateSceneState(body.sceneState, char);
-      const allowedTriggers = new Set<PhotoTriggerKind>([
-        'explicit',
-        'new_place',
-        'milestone',
-        'random',
-      ]);
-      const trigger: PhotoTriggerKind =
-        body.trigger && allowedTriggers.has(body.trigger) ? body.trigger : 'explicit';
-
-      const style = resolveMediaStyle({
-        profileId: body.promptProfile,
-        mediaStyle: body.mediaStyle,
-        fallback: body.imageConfig?.stylePrompt,
-      });
-      const built = buildCharacterPhotoPrompt({ character: char, sceneState: scene, trigger });
-      const rails = mediaRails();
-      const prompt = [
-        style,
-        (body.prompt || '').trim() || built.prompt,
-        'movimiento de camara suave, respiracion natural, parpadeo, luz coherente, sin cortes',
-        rails,
-      ]
-        .filter(Boolean)
-        .join('. ');
-
-      const firstFrame = resolveLocalImageBytes(
-        body.referenceImageUrl || char.avatar || '',
-        body.initImageBase64
-      );
-
-      const job = createVideoJob({
-        kind: 'video',
-        caption: built.caption || '',
-        engine: 'openrouter',
-        model: openRouterModelFor('video', body.openrouterVideoModel),
-        prompt,
-        duration: Math.min(15, Math.max(3, Number(body.duration) || 5)),
-        resolution: (body.resolution || '720p').trim(),
-        aspectRatio: (body.aspectRatio || '9:16').trim(),
-        firstFrame,
-      });
-
-      res.status(202).json({
-        ok: true,
-        provider: 'openrouter',
-        jobId: job.id,
-        status: job.status,
-        statusUrl: `/api/video/jobs/${job.id}`,
-        model: openRouterModelFor('video', body.openrouterVideoModel),
-        estimatedSeconds: 45,
-      });
-    } catch (err) {
-      res.status(502).json({
-        ok: false,
-        error:
-          err instanceof Error
-            ? `No se pudo encolar el video: ${err.message}`
-            : 'No se pudo encolar el video en OpenRouter.',
-      });
-    }
+    // Legacy (Automatic1111 / AnimateDiff): deja pasar al handler de abajo.
+    next();
   });
 
-  // GET /api/video/jobs/:jobId — estado del trabajo de video.
-  app.get('/api/video/jobs/:jobId', (req: Request, res: Response) => {
-    const id = (req.params.jobId || '').trim();
-    const job = mediaJobs.get(id);
+  // GET /api/video/job/:jobId — estado del video corto del Colab.
+  app.get('/api/video/job/:jobId', (req: Request, res: Response) => {
+    const job = colabVideoJobs.get(String(req.params.jobId || ''));
     if (!job) {
       res.status(404).json({
         ok: false,
-        error: 'Trabajo de video no encontrado o vencido (se guardan 60 minutos).',
+        status: 'not_found',
+        error: 'Trabajo de video inexistente o expirado (se guardan 15 minutos).',
+      });
+    } else {
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: job.status !== 'error', job: publicVideoJob(job) });
+    }
+  });
+
+  // GET /api/video/jobs/:jobId — estado del trabajo de video del Colab.
+  app.get('/api/video/jobs/:jobId', (req: Request, res: Response) => {
+    const id = (req.params.jobId || '').trim();
+    const colabJob = colabVideoJobs.get(id);
+    if (!colabJob) {
+      res.status(404).json({
+        ok: false,
+        error: 'Trabajo de video no encontrado o vencido (se guardan 15 minutos).',
       });
       return;
     }
     res.setHeader('Cache-Control', 'no-store');
-    res.json({ ok: job.status !== 'error', job: publicJob(job) });
-  });
-
-  // POST /api/avatar/video — anima el avatar o la foto del personaje (foto→video).
-  app.post('/api/avatar/video', async (req: Request, res: Response) => {
-    const body = (req.body || {}) as {
-      character?: Partial<CharacterCard>;
-      avatarBase64?: string;
-      avatarUrl?: string;
-      prompt?: string;
-      duration?: number;
-      resolution?: string;
-      aspectRatio?: string;
-      mediaStyle?: string;
-      promptProfile?: string;
-      openrouterVideoModel?: string;
-    };
-    if (!isOpenRouterMediaAvailable()) {
-      res.status(503).json({
-        ok: false,
-        error: 'Falta OPENROUTER_API_KEY en el .env del panel: no se puede animar el avatar.',
-      });
-      return;
-    }
-    try {
-      const char = (body.character || {}) as CharacterCard;
-      const image = resolveLocalImageBytes(
-        body.avatarUrl || char.avatar || '',
-        body.avatarBase64
-      );
-      if (!image) {
-        res.status(400).json({
-          ok: false,
-          error:
-            'No encontré la imagen del avatar. Subí una foto del personaje o generá un retrato primero.',
-        });
-        return;
-      }
-      const style = resolveMediaStyle({
-        profileId: body.promptProfile,
-        mediaStyle: body.mediaStyle,
-        fallback: 'cinematic portrait, natural light',
-      });
-      const rails = mediaRails();
-      const name = char.name || 'el personaje';
-      const prompt = [
-        style,
-        (body.prompt || '').trim() ||
-          `Anima este retrato de ${name}: respira, parpadea, gira apenas la cabeza hacia la camara y sonrie de forma natural. Movimiento sutil, sin transformar el rostro ni la ropa.`,
-        rails,
-      ]
-        .filter(Boolean)
-        .join('. ');
-
-      const job = createVideoJob({
-        kind: 'avatar-video',
-        caption: `Avatar animado de ${name}`,
-        engine: 'openrouter-avatar',
-        model: openRouterModelFor('video', body.openrouterVideoModel),
-        prompt,
-        duration: Math.min(10, Math.max(3, Number(body.duration) || 4)),
-        resolution: (body.resolution || '720p').trim(),
-        aspectRatio: (body.aspectRatio || '1:1').trim(),
-        firstFrame: image,
-      });
-
-      res.status(202).json({
-        ok: true,
-        provider: 'openrouter',
-        jobId: job.id,
-        status: job.status,
-        statusUrl: `/api/video/jobs/${job.id}`,
-        model: openRouterModelFor('video', body.openrouterVideoModel),
-        estimatedSeconds: 40,
-      });
-    } catch (err) {
-      res.status(502).json({
-        ok: false,
-        error:
-          err instanceof Error
-            ? `No se pudo animar el avatar: ${err.message}`
-            : 'No se pudo animar el avatar en OpenRouter.',
-      });
-    }
+    res.json({ ok: colabJob.status !== 'error', job: publicVideoJob(colabJob) });
   });
 
   // Video generation (Automatic1111 + AnimateDiff). Proxy acotado para 2 GB.
@@ -6195,6 +5785,82 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
     fs.writeFileSync(tmp, JSON.stringify(out, null, 2), 'utf-8');
     fs.renameSync(tmp, file);
   };
+
+  // DELETE /api/characters/:id — borra un personaje y su chat persistido.
+  app.delete('/api/characters/:id', (req: Request, res: Response) => {
+    try {
+      const id = String(req.params.id || '').trim();
+      if (!id) {
+        res.status(400).json({ ok: false, error: 'Falta el id del personaje.' });
+        return;
+      }
+      const { workspaceFile } = getScopedFiles(
+        res.locals.telegramUserId as number | undefined
+      );
+      if (!fs.existsSync(workspaceFile)) {
+        res.status(404).json({ ok: false, error: 'No hay workspace guardado.' });
+        return;
+      }
+      const { root, body } = readWorkspaceDoc(workspaceFile);
+      const personajes = Array.isArray(body.personajes) ? (body.personajes as CardRecord[]) : [];
+      const before = personajes.length;
+      const nextPersonajes = personajes.filter((p) => String(p?.id || '') !== id);
+      if (nextPersonajes.length === before) {
+        res.status(404).json({ ok: false, error: 'Personaje no encontrado.' });
+        return;
+      }
+      body.personajes = nextPersonajes;
+      const chats =
+        body.chats && typeof body.chats === 'object' && !Array.isArray(body.chats)
+          ? { ...(body.chats as CardRecord) }
+          : {};
+      delete chats[id];
+      body.chats = chats;
+      if (String(body.personajeActivoId || '') === id) {
+        body.personajeActivoId = String(nextPersonajes[0]?.id || '');
+      }
+      saveWorkspaceDoc(workspaceFile, root, body);
+      res.json({ ok: true, deletedId: id, deletedChat: true });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'No se pudo borrar el personaje.',
+      });
+    }
+  });
+
+  // DELETE /api/chats/:characterId — borra la conversación de un personaje.
+  app.delete('/api/chats/:characterId', (req: Request, res: Response) => {
+    try {
+      const id = String(req.params.characterId || '').trim();
+      if (!id) {
+        res.status(400).json({ ok: false, error: 'Falta el id del personaje.' });
+        return;
+      }
+      const { workspaceFile } = getScopedFiles(
+        res.locals.telegramUserId as number | undefined
+      );
+      if (!fs.existsSync(workspaceFile)) {
+        res.json({ ok: true, deleted: false });
+        return;
+      }
+      const { root, body } = readWorkspaceDoc(workspaceFile);
+      const chats =
+        body.chats && typeof body.chats === 'object' && !Array.isArray(body.chats)
+          ? { ...(body.chats as CardRecord) }
+          : {};
+      const existed = Object.prototype.hasOwnProperty.call(chats, id);
+      delete chats[id];
+      body.chats = chats;
+      saveWorkspaceDoc(workspaceFile, root, body);
+      res.json({ ok: true, deleted: existed, characterId: id });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'No se pudo borrar la conversación.',
+      });
+    }
+  });
 
   const cardToCharacter = (
     data: CardRecord,

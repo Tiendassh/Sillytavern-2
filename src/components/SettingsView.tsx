@@ -98,6 +98,7 @@ export function SettingsView({
   // Flag único del backend: si es false, las acciones de medios no se muestran
   // (se reactivan solas cuando /api/media/status vuelve a decir available=true).
   const mediaAvailable = mediaStatus?.available === true;
+  const canGenerateVideo = mediaStatus?.canGenerateVideo === true;
   const fileRef = useRef<HTMLInputElement | null>(null);
   const [jsonDraft, setJsonDraft] = useState('');
   const [bundleMsg, setBundleMsg] = useState<{ ok: boolean; text: string } | null>(
@@ -622,19 +623,19 @@ export function SettingsView({
   };
 
   return (
-    <div className="h-full overflow-y-auto px-6 py-8 bg-[#0d1117]">
-      <div className="max-w-4xl mx-auto space-y-8">
+    <div className="h-full overflow-y-auto px-3 sm:px-6 py-4 sm:py-8 bg-[#0d1117]">
+      <div className="max-w-4xl mx-auto space-y-4 sm:space-y-6">
         <div>
-          <h1 className="font-display text-2xl font-semibold text-slate-100">
+          <h1 className="font-display text-xl sm:text-2xl font-semibold text-slate-100">
             Motores (texto / imagen / voz) y Backup
           </h1>
-          <p className="mt-1.5 text-sm text-slate-400 max-w-2xl">
-            Elegí los modelos de texto (Ollama local u OpenRouter), imagen (OpenRouter / Gemini) y voz (Render, ElevenLabs o Piper local), o guardá una copia JSON abajo.
+          <p className="mt-1 text-sm text-slate-400">
+            Texto, imagen y voz. Guardá o restaurá una copia abajo.
           </p>
         </div>
 
         {/* Chat Model Configuration (Gemini Integrado, Ollama / Google Colab u OpenRouter) */}
-        <section className="rounded-xl border border-slate-800 bg-[#131922] p-6 space-y-5">
+        <section className="rounded-xl border border-slate-800 bg-[#131922] p-4 sm:p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
               <Cpu className="w-4 h-4 text-violet-300" />
@@ -683,7 +684,7 @@ export function SettingsView({
                   setModelDetectError(null);
                   setChatTestResult(null);
                 }}
-                className="flex-1 min-w-[220px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-violet-400"
+                className="flex-1 min-w-[180px] min-h-[44px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
               >
                 <option value="">Personalizado / Manual</option>
                 {selectableChatPresets.map((p) => (
@@ -966,7 +967,7 @@ export function SettingsView({
                             : 'gemini-4-hydrogen',
                       })
                     }
-                    className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
+                    className="w-full min-h-[44px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
                   >
                     <option value="gemini-4-hydrogen">gemini-4-hydrogen</option>
                     <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite</option>
@@ -1020,7 +1021,7 @@ export function SettingsView({
                       })
                     }
                     placeholder="http://127.0.0.1:11434"
-                    className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
+                    className="w-full min-h-[44px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
                   />
                 </div>
 
@@ -1042,7 +1043,7 @@ export function SettingsView({
                         ? DEFAULT_OPENROUTER_MODEL
                         : serverInfo?.envCustomChatModel || serverInfo?.defaultCustomModel || 'llama3.2:3b'
                     }
-                    className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
+                    className="w-full min-h-[44px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
                   />
                 </div>
               </div>
@@ -1083,7 +1084,7 @@ export function SettingsView({
                       })
                     }
                     placeholder="roly-prosa-gema"
-                    className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
+                    className="w-full min-h-[44px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
                   />
                 </div>
               )}
@@ -1137,7 +1138,7 @@ export function SettingsView({
                       contextDepth: Math.min(60, Math.max(4, Number(e.target.value) || 12)),
                     })
                   }
-                  className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
+                  className="w-full min-h-[44px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
                 />
               </div>
 
@@ -1208,7 +1209,7 @@ export function SettingsView({
                 onChangeChatConfig({ globalSystemPrompt: e.target.value })
               }
               rows={6}
-              className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
+              className="w-full min-h-[44px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
             />
 
             <div>
@@ -1222,7 +1223,7 @@ export function SettingsView({
                 }
                 rows={3}
                 placeholder={CAMI_POST_HISTORY_NOTE}
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
+                className="w-full min-h-[44px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
               />
             </div>
           </div>
@@ -1306,11 +1307,11 @@ export function SettingsView({
         </section>
 
         {/* Image Generation (Gemini / OpenRouter) */}
-        <section className="rounded-xl border border-slate-800 bg-[#131922] p-6 space-y-5">
+        <section className="rounded-xl border border-slate-800 bg-[#131922] p-4 sm:p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
               <ImageIcon className="w-4 h-4 text-violet-300" />
-              <span>Generación de Imágenes · Gemini / OpenRouter</span>
+              <span>Generación de Imágenes · Local / Colab</span>
             </div>
             <button
               type="button"
@@ -1332,6 +1333,7 @@ export function SettingsView({
             </label>
             <div className="flex flex-wrap items-center gap-2">
               <select
+                disabled={!mediaAvailable}
                 value={matchedImagePreset?.id || ''}
                 onChange={(e) => {
                   const found = selectableImagePresets.find(
@@ -1346,7 +1348,7 @@ export function SettingsView({
                     ...(found.samplerName ? { samplerName: found.samplerName } : {}),
                   });
                 }}
-                className="flex-1 min-w-[220px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-violet-400"
+                className="flex-1 min-w-[180px] min-h-[44px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
               >
                 <option value="">Personalizado / Manual</option>
                 {selectableImagePresets.map((p) => (
@@ -1384,8 +1386,9 @@ export function SettingsView({
                 />
                 <button
                   type="button"
+                  disabled={!mediaAvailable}
                   onClick={handleSaveImagePreset}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-violet-400/40 bg-violet-400/10 text-violet-200 hover:bg-violet-400/20 cursor-pointer"
+                  className="min-h-[44px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-violet-400/40 bg-violet-400/10 text-violet-200 hover:bg-violet-400/20 disabled:opacity-40 cursor-pointer"
                 >
                   <BookmarkPlus className="w-3.5 h-3.5" />
                   <span>Guardar en selector</span>
@@ -1394,11 +1397,8 @@ export function SettingsView({
             )}
           </div>
 
-          <div className="rounded-lg border border-slate-800 bg-[#0d1117]/80 p-3 text-xs leading-relaxed text-slate-400">
-            La generación de imagen sale por <span className="text-slate-200">OpenRouter</span> (texto→imagen)
-            o por la <span className="text-slate-200">voz integrada de Gemini</span> cuando hay clave.
-            El proveedor legacy por túnel quedó desactivado en el panel; si algún día vuelve a hacer
-            falta, se reactiva desde el backend sin tocar la UI.
+          <div className="rounded-lg border border-slate-800 bg-[#0d1117]/80 p-3 text-xs text-slate-400">
+            Imagen por GPU Colab o SD-Turbo local (sin costo).
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
@@ -1512,7 +1512,7 @@ export function SettingsView({
         </section>
 
         {/* Perfil de rol (data/prompt-profiles.json) */}
-        <section className="rounded-xl border border-slate-800 bg-[#131922] p-6 space-y-5">
+        <section className="rounded-xl border border-slate-800 bg-[#131922] p-4 sm:p-6 space-y-4">
           <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
             <BookmarkPlus className="w-4 h-4 text-violet-300" />
             <span>Perfil de rol</span>
@@ -1525,7 +1525,7 @@ export function SettingsView({
             <select
               value={chatConfig.promptProfile || ''}
               onChange={(e) => onSelectPromptProfile?.(e.target.value)}
-              className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
+              className="w-full min-h-[44px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
             >
               <option value="">Sin perfil (usar el system prompt actual)</option>
               {(promptProfiles?.profiles || []).map((profile) => (
@@ -1567,101 +1567,72 @@ export function SettingsView({
           })()}
         </section>
 
-        {/* Proveedor de medios (OpenRouter) */}
-        <section className="rounded-xl border border-slate-800 bg-[#131922] p-6 space-y-5">
-          <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
-            <ImageIcon className="w-4 h-4 text-violet-300" />
-            <span>Proveedor de medios · OpenRouter</span>
+        {/* Estado de medios local / Colab */}
+        <section className="rounded-xl border border-slate-800 bg-[#131922] p-4 sm:p-6 space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+              <ImageIcon className="w-4 h-4 text-violet-300" />
+              <span>Medios · Local / Colab GPU</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => onRefreshMediaStatus?.()}
+              className="min-h-[44px] inline-flex items-center gap-1.5 px-3 rounded-lg border border-slate-700 bg-[#0d1117] text-xs text-slate-200 hover:border-violet-400/60 cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              Revisar
+            </button>
           </div>
 
           <div
-            className={`rounded-lg border p-3 text-xs space-y-1 ${
+            className={`rounded-lg border p-3 text-xs space-y-1.5 ${
               mediaAvailable
                 ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
                 : 'border-amber-500/40 bg-amber-500/10 text-amber-200'
             }`}
           >
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-semibold">
-                {mediaStatus == null
-                  ? 'Sin datos del proveedor'
-                  : mediaAvailable
-                    ? 'OpenRouter listo'
-                    : 'Medios no disponibles'}
-              </span>
-              <button
-                type="button"
-                onClick={() => onRefreshMediaStatus?.()}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[11px] font-semibold cursor-pointer"
-              >
-                <RotateCcw className="w-3 h-3" />
-                Revisar
-              </button>
+            <div className="flex flex-wrap items-center gap-2 font-semibold">
+              <span>{mediaStatus == null ? 'Consultando…' : mediaAvailable ? 'Imagen lista' : 'Imagen no disponible'}</span>
+              <span className="opacity-70">·</span>
+              <span>{canGenerateVideo ? 'Video listo' : 'Video no disponible'}</span>
             </div>
             <p className="leading-relaxed break-words">
-              {mediaStatus?.reason ||
-                'Tocá "Revisar" para consultar la clave y el saldo de OpenRouter.'}
+              {mediaStatus?.reason || 'Tocá Revisar para consultar los motores.'}
             </p>
-            {mediaStatus && typeof mediaStatus.balanceUsd === 'number' && (
+            {mediaStatus?.imageModel && (
               <p className="text-[11px] opacity-80">
-                Saldo: US$ {mediaStatus.balanceUsd.toFixed(4)} · imagen: {mediaStatus.imageModel} ·
-                video: {mediaStatus.videoModel}
+                Imagen: {mediaStatus.imageModel} · Video: {mediaStatus.videoModel}
               </p>
             )}
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                Proveedor de imagen y video
+                Proveedor de medios
               </label>
-              <div className="w-full rounded-lg bg-[#0d1117]/60 border border-slate-700/80 px-3 py-2 text-sm text-slate-300">
-                OpenRouter (único proveedor activo)
-              </div>
-              <p className="mt-1.5 text-[11px] text-slate-400">
-                El proveedor legacy por túnel sigue en el backend como respaldo, pero no se ofrece
-                en el panel porque su túnel está muerto.
-              </p>
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                Modelo de imagen (OpenRouter)
-              </label>
-              <input
-                type="text"
-                value={chatConfig.openrouterImageModel || ''}
+              <select
+                value={chatConfig.mediaProvider === 'legacy' ? 'local' : (chatConfig.mediaProvider || 'local')}
                 onChange={(e) =>
-                  onChangeChatConfig({ openrouterImageModel: e.target.value })
+                  onChangeChatConfig({
+                    mediaProvider: e.target.value as 'local' | 'colab' | 'local-slideshow',
+                  })
                 }
-                placeholder="google/gemini-3.1-flash-image"
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
-              />
+                className="w-full min-h-[44px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
+              >
+                <option value="local">Local / Colab GPU (recomendado)</option>
+                <option value="colab">Solo Colab GPU</option>
+                <option value="local-slideshow">Video slideshow local</option>
+              </select>
             </div>
-
-            <div className="md:col-span-2">
-              <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                Modelo de video (OpenRouter)
-              </label>
-              <input
-                type="text"
-                value={chatConfig.openrouterVideoModel || ''}
-                onChange={(e) =>
-                  onChangeChatConfig({ openrouterVideoModel: e.target.value })
-                }
-                placeholder="google/gemini-omni-1.2-flash"
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
-              />
-              <p className="mt-1.5 text-[11px] text-slate-400">
-                Se usa para «Grabame un video» y «Generar avatar en video». Si el campo queda vacío
-                se usa google/gemini-omni-1.2-flash.
-              </p>
+            <div className="rounded-lg border border-slate-800 bg-[#0d1117]/80 p-3 text-xs text-slate-400 flex items-center">
+              Sin costo por imagen. Colab se usa si está activo; si no, cae a SD-Turbo local.
             </div>
           </div>
         </section>
 
         {/* Medios del chat: imagen y video */}
-        <section className="rounded-xl border border-slate-800 bg-[#131922] p-6 space-y-5">
+        <section className="rounded-xl border border-slate-800 bg-[#131922] p-4 sm:p-6 space-y-4">
           <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
             <Sparkles className="w-4 h-4 text-violet-300" />
             <span>Medios en el chat · imagen y/o video</span>
@@ -1669,9 +1640,7 @@ export function SettingsView({
 
           {!mediaAvailable && (
             <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
-              Medios no disponibles: {mediaStatus?.reason || 'el proveedor no responde.'} Los botones
-              «Mandame una foto» y «Grabame un video» quedan ocultos en el chat hasta que el motor
-              vuelva a estar operativo.
+              Imagen no disponible: {mediaStatus?.reason || 'el motor no responde.'}
             </div>
           )}
 
@@ -1687,16 +1656,15 @@ export function SettingsView({
                     mediaMode: e.target.value as ChatMediaMode,
                   })
                 }
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
+                className="w-full min-h-[44px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
               >
-                <option value="off">Sin medios automáticos (solo texto y voz)</option>
-                <option value="image">Imagen automática en escenas</option>
-                <option value="both">Imagen y video automáticos</option>
+                <option value="off">Sin medios automáticos</option>
+                <option value="image" disabled={!mediaAvailable}>Imagen automática</option>
+                <option value="video" disabled={!canGenerateVideo}>Solo video</option>
+                <option value="both" disabled={!mediaAvailable || !canGenerateVideo}>Imagen y video</option>
               </select>
               <p className="mt-1.5 text-[11px] text-slate-400">
-                El modo automático decide si además se generan medios solos durante la conversación.
-                Los botones manuales del chat aparecen solo cuando el proveedor de medios está
-                operativo (flag de GET /api/media/status).
+                Solo se habilitan las opciones disponibles ahora.
               </p>
             </div>
             <div>
@@ -1704,28 +1672,27 @@ export function SettingsView({
                 Motor de medios (imagen / video)
               </label>
               <select
-                value={chatConfig.mediaProvider || 'local'}
+                value={chatConfig.mediaProvider === 'legacy' ? 'local' : (chatConfig.mediaProvider || 'local')}
                 onChange={(e) =>
                   onChangeChatConfig({
-                    mediaProvider: e.target.value as 'openrouter' | 'legacy' | 'local',
+                    mediaProvider: e.target.value as 'local' | 'colab' | 'local-slideshow',
                   })
                 }
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
+                className="w-full min-h-[44px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
               >
-                <option value="local">Local en esta VPS · SD-Turbo + ffmpeg (sin costo)</option>
-                <option value="openrouter">OpenRouter (nube, paga por imagen)</option>
-                <option value="legacy">Legacy · endpoint Automatic1111</option>
+                <option value="local">Local / Colab GPU</option>
+                <option value="colab">Solo Colab GPU</option>
+                <option value="local-slideshow">Slideshow local</option>
               </select>
               <p className="mt-1.5 text-[11px] text-slate-400">
-                «Local» usa SD-Turbo 512x512 a 4 pasos (~35 s) y video por slideshow ffmpeg
-                (&lt;1 s). No consulta saldo de OpenRouter.
+                Imagen: Colab o SD-Turbo local. Video: Colab si está activo.
               </p>
             </div>
 
           </div>
         </section>
         {/* Motor de voz (Render / Piper local / Gemini) */}
-        <section className="rounded-xl border border-slate-800 bg-[#131922] p-6 space-y-5">
+        <section className="rounded-xl border border-slate-800 bg-[#131922] p-4 sm:p-6 space-y-4">
           <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
             <Volume2 className="w-4 h-4 text-violet-300" />
             <span>Motor de Voz · Render / Piper local / Gemini</span>
@@ -1748,7 +1715,7 @@ export function SettingsView({
                     endpointUrl: found.endpointUrl,
                   });
                 }}
-                className="flex-1 min-w-[220px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-violet-400"
+                className="flex-1 min-w-[180px] min-h-[44px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
               >
                 <option value="">Personalizado / Manual</option>
                 {motorPresets.ttsPresets.map((p) => (
@@ -1844,7 +1811,7 @@ export function SettingsView({
                       | 'custom',
                   })
                 }
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
+                className="w-full min-h-[44px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
               >
                 <option value="chatterbox">
                   Voz local · Piper (esta VPS, sin cuota)
@@ -1893,7 +1860,7 @@ export function SettingsView({
                     serverInfo?.chatterboxUrlConfigured ||
                     'https://tts-delivery.onrender.com/v1/audio/speech (o http://127.0.0.1:8004)'
                   }
-                  className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-violet-400"
+                  className="w-full min-h-[44px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-violet-400"
                 />
               </div>
             )}
@@ -1914,7 +1881,7 @@ export function SettingsView({
                       | 'strip_asterisks',
                   })
                 }
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
+                className="w-full min-h-[44px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
               >
                 <option value="strip_asterisks">
                   Quitar *acciones* (leer narración y diálogo)
@@ -1933,7 +1900,7 @@ export function SettingsView({
                 onChange={(e) =>
                   onChangeTtsConfig({ defaultVoiceId: e.target.value })
                 }
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
+                className="w-full min-h-[44px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
               >
                 {renderVoices.length > 0 && (
                   <optgroup label="Render · voces clonadas">
@@ -2028,7 +1995,7 @@ export function SettingsView({
         </section>
 
         {/* Single-File Unified Workspace */}
-        <section className="rounded-xl border border-slate-800 bg-[#131922] p-6 space-y-5">
+        <section className="rounded-xl border border-slate-800 bg-[#131922] p-4 sm:p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
               <FileJson className="w-4 h-4 text-violet-300" />

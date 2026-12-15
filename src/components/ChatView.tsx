@@ -74,8 +74,7 @@ interface ChatViewProps {
   onOpenGallery?: () => void;
   generatingVideo?: boolean;
   onGenerateVideo?: () => void;
-  generatingAvatarVideo?: boolean;
-  onGenerateAvatarVideo?: () => void;
+  onDeleteConversation?: () => void;
   mediaJobLabel?: string | null;
   mediaJobElapsed?: number;
   activePromptProfileName?: string | null;
@@ -146,8 +145,7 @@ export function ChatView({
   onOpenGallery,
   generatingVideo = false,
   onGenerateVideo,
-  generatingAvatarVideo = false,
-  onGenerateAvatarVideo,
+  onDeleteConversation,
   mediaJobLabel = null,
   mediaJobElapsed = 0,
   activePromptProfileName = null,
@@ -735,19 +733,31 @@ export function ChatView({
           }}
         />
 
-        {/* Tarjeta de video generado (AnimateDiff): flota sobre la escena */}
+        {/* Tarjeta de video generado (Colab 49 frames / legacy AnimateDiff):
+            flota sobre la escena, vertical y apta para celular. */}
         {latestVideo && !immersed && (
-          <div className="absolute right-3 bottom-[172px] z-20 w-[124px] rounded-lg overflow-hidden border border-violet-400/50 bg-black/80 shadow-[0_8px_24px_rgba(0,0,0,0.55)]">
+          <div className="absolute right-2.5 bottom-[168px] z-20 w-[132px] sm:w-[148px] rounded-xl overflow-hidden border border-violet-400/50 bg-black/85 shadow-[0_8px_24px_rgba(0,0,0,0.55)]">
             <video
               key={latestVideo.media_id}
               src={latestVideo.url}
+              poster={latestVideo.poster}
               controls
               muted
               loop
               playsInline
               preload="metadata"
-              className="w-full h-auto block bg-black"
+              className="w-full aspect-[9/16] object-cover block bg-black"
             />
+            <div className="px-2 py-1 text-[10px] text-violet-200/80 bg-black/70 flex items-center justify-between gap-1">
+              <span className="truncate">Video</span>
+              <span className="tabular-nums">
+                {latestVideo.durationSec
+                  ? `${latestVideo.durationSec.toFixed(1)}s`
+                  : latestVideo.fps
+                    ? `${(49 / latestVideo.fps).toFixed(1)}s`
+                    : '3s'}
+              </span>
+            </div>
           </div>
         )}
 
@@ -789,7 +799,7 @@ export function ChatView({
                 <button
                   type="button"
                   onClick={onOpenGallery}
-                  className="w-9 h-9 flex items-center justify-center rounded-lg text-[#f2f2f2] hover:text-violet-300 hover:bg-white/10 transition-colors cursor-pointer shrink-0"
+                  className="w-11 h-11 flex items-center justify-center rounded-lg text-[#f2f2f2] hover:text-violet-300 hover:bg-white/10 transition-colors cursor-pointer shrink-0"
                   aria-label="Abrir galería de fotos"
                   title="Galería de fotos"
                 >
@@ -801,7 +811,7 @@ export function ChatView({
                   type="button"
                   onClick={onGeneratePhoto}
                   disabled={generatingPhoto}
-                  className="w-9 h-9 flex items-center justify-center rounded-lg text-[#f2f2f2] hover:text-violet-300 hover:bg-white/10 disabled:opacity-50 transition-colors cursor-pointer shrink-0"
+                  className="w-11 h-11 flex items-center justify-center rounded-lg text-[#f2f2f2] hover:text-violet-300 hover:bg-white/10 disabled:opacity-50 transition-colors cursor-pointer shrink-0"
                   aria-label="Mandame una foto"
                   title="Mandame una foto"
                 >
@@ -817,7 +827,7 @@ export function ChatView({
                   type="button"
                   onClick={onGenerateVideo}
                   disabled={generatingVideo || Boolean(mediaJobLabel)}
-                  className="w-9 h-9 flex items-center justify-center rounded-lg text-[#f2f2f2] hover:text-violet-300 hover:bg-white/10 disabled:opacity-50 transition-colors cursor-pointer shrink-0"
+                  className="w-11 h-11 flex items-center justify-center rounded-lg text-[#f2f2f2] hover:text-violet-300 hover:bg-white/10 disabled:opacity-50 transition-colors cursor-pointer shrink-0"
                   aria-label="Grabame un video"
                   title="Grabame un video"
                 >
@@ -825,22 +835,6 @@ export function ChatView({
                     <Loader2 className="w-4 h-4 animate-spin text-violet-300" />
                   ) : (
                     <Video className="w-4 h-4" />
-                  )}
-                </button>
-              )}
-              {mediaAvailable && onGenerateAvatarVideo && (
-                <button
-                  type="button"
-                  onClick={onGenerateAvatarVideo}
-                  disabled={generatingAvatarVideo || Boolean(mediaJobLabel)}
-                  className="w-9 h-9 flex items-center justify-center rounded-lg text-[#f2f2f2] hover:text-violet-300 hover:bg-white/10 disabled:opacity-50 transition-colors cursor-pointer shrink-0"
-                  aria-label="Generar avatar en video"
-                  title="Generar avatar en video"
-                >
-                  {generatingAvatarVideo ? (
-                    <Loader2 className="w-4 h-4 animate-spin text-violet-300" />
-                  ) : (
-                    <User className="w-4 h-4" />
                   )}
                 </button>
               )}
@@ -1253,7 +1247,7 @@ export function ChatView({
                         setMenuOpen(false);
                         openPortraitVisor();
                       }}
-                      className="flex items-center gap-2 px-3 py-2 text-xs rounded-lg border border-white/10 bg-white/5 text-[#f2f2f2]/85 hover:border-violet-300/50 cursor-pointer"
+                      className="min-h-[44px] flex items-center gap-2 px-3 py-2 text-xs rounded-lg border border-white/10 bg-white/5 text-[#f2f2f2]/85 hover:border-violet-300/50 cursor-pointer"
                     >
                       <Maximize2 className="w-3.5 h-3.5 text-violet-300" />
                       <span>Ver foto</span>
@@ -1266,7 +1260,7 @@ export function ChatView({
                         onContinue();
                       }}
                       disabled={isGenerating}
-                      className="flex items-center gap-2 px-3 py-2 text-xs rounded-lg border border-white/10 bg-white/5 text-[#f2f2f2]/85 hover:border-violet-300/50 disabled:opacity-40 cursor-pointer"
+                      className="min-h-[44px] flex items-center gap-2 px-3 py-2 text-xs rounded-lg border border-white/10 bg-white/5 text-[#f2f2f2]/85 hover:border-violet-300/50 disabled:opacity-40 cursor-pointer"
                     >
                       <Sparkles className="w-3.5 h-3.5 text-violet-300" />
                       <span>Continuar</span>
@@ -1281,14 +1275,14 @@ export function ChatView({
                         }
                       }}
                       disabled={!lastAssistantMsg || isGenerating}
-                      className="flex items-center gap-2 px-3 py-2 text-xs rounded-lg border border-white/10 bg-white/5 text-[#f2f2f2]/85 hover:border-violet-300/50 disabled:opacity-40 cursor-pointer"
+                      className="min-h-[44px] flex items-center gap-2 px-3 py-2 text-xs rounded-lg border border-white/10 bg-white/5 text-[#f2f2f2]/85 hover:border-violet-300/50 disabled:opacity-40 cursor-pointer"
                     >
                       <RotateCcw className="w-3.5 h-3.5" />
                       <span>Regenerar</span>
                     </button>
                   </div>
 
-                  {mediaAvailable && (onGeneratePhoto || onGenerateVideo || onGenerateAvatarVideo) && (
+                  {mediaAvailable && (onGeneratePhoto || onGenerateVideo) && (
                     <div className="space-y-2 pt-1">
                       <div className="text-[11px] uppercase tracking-wide text-[#f2f2f2]/50">
                         Medios de {character.name}
@@ -1302,7 +1296,7 @@ export function ChatView({
                             onGeneratePhoto();
                           }}
                           disabled={generatingPhoto}
-                          className="w-full flex items-center justify-center gap-2 px-3 py-2 text-sm font-medium rounded-lg border border-violet-400/40 bg-violet-400/15 text-violet-200 hover:bg-violet-400/25 disabled:opacity-40 cursor-pointer"
+                          className="w-full min-h-[44px] flex items-center justify-center gap-2 px-3 py-2 text-sm font-medium rounded-lg border border-violet-400/40 bg-violet-400/15 text-violet-200 hover:bg-violet-400/25 disabled:opacity-40 cursor-pointer"
                         >
                           {generatingPhoto ? (
                             <Loader2 className="w-4 h-4 animate-spin" />
@@ -1321,7 +1315,7 @@ export function ChatView({
                             onGenerateVideo();
                           }}
                           disabled={generatingVideo || Boolean(mediaJobLabel)}
-                          className="w-full flex items-center justify-center gap-2 px-3 py-2 text-sm font-medium rounded-lg border border-violet-400/40 bg-violet-400/15 text-violet-200 hover:bg-violet-400/25 disabled:opacity-40 cursor-pointer"
+                          className="w-full min-h-[44px] flex items-center justify-center gap-2 px-3 py-2 text-sm font-medium rounded-lg border border-violet-400/40 bg-violet-400/15 text-violet-200 hover:bg-violet-400/25 disabled:opacity-40 cursor-pointer"
                         >
                           {generatingVideo ? (
                             <Loader2 className="w-4 h-4 animate-spin" />
@@ -1336,28 +1330,6 @@ export function ChatView({
                         </button>
                       )}
 
-                      {onGenerateAvatarVideo && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setMenuOpen(false);
-                            onGenerateAvatarVideo();
-                          }}
-                          disabled={generatingAvatarVideo || Boolean(mediaJobLabel)}
-                          className="w-full flex items-center justify-center gap-2 px-3 py-2 text-sm font-medium rounded-lg border border-white/15 bg-white/5 text-[#f2f2f2]/90 hover:border-violet-300/50 disabled:opacity-40 cursor-pointer"
-                        >
-                          {generatingAvatarVideo ? (
-                            <Loader2 className="w-4 h-4 animate-spin text-violet-300" />
-                          ) : (
-                            <User className="w-4 h-4 text-violet-300" />
-                          )}
-                          <span>
-                            {generatingAvatarVideo
-                              ? `Animando el avatar... ${mediaJobElapsed}s`
-                              : 'Generar avatar en video'}
-                          </span>
-                        </button>
-                      )}
                     </div>
                   )}
 
@@ -1372,7 +1344,7 @@ export function ChatView({
                             onPlayMessageAudio(activeAudioCacheKey, lastAssistantCleanText);
                           }
                         }}
-                        className="flex-1 flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium rounded-lg bg-violet-400 text-[#0a0a0c] hover:bg-violet-300 cursor-pointer"
+                        className="min-h-[44px] flex-1 flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium rounded-lg bg-violet-400 text-[#0a0a0c] hover:bg-violet-300 cursor-pointer"
                       >
                         {isSpeaking ? (
                           <Pause className="w-3.5 h-3.5" />
@@ -1471,6 +1443,21 @@ export function ChatView({
                     <RotateCcw className="w-3.5 h-3.5" />
                     <span>Reiniciar escena</span>
                   </button>
+
+                  {onDeleteConversation && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onDeleteConversation();
+                      }}
+                      disabled={isGenerating}
+                      className="w-full min-h-[44px] flex items-center justify-center gap-2 px-3 py-2 text-xs rounded-lg border border-red-500/30 bg-red-500/10 text-red-200 hover:bg-red-500/20 disabled:opacity-40 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Borrar conversación</span>
+                    </button>
+                  )}
                 </div>
 
                 {/* Characters Switcher */}

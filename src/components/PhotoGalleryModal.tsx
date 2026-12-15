@@ -5,6 +5,7 @@ import {
   Download,
   ImageOff,
   Loader2,
+  Play,
   RefreshCw,
   Trash2,
   X,
@@ -24,6 +25,13 @@ export interface GaleriaItem {
   height?: number;
   seed?: number;
   modelo?: string;
+  motor?: 'colab' | 'sd-turbo' | string;
+  tipo?: 'photo' | 'video';
+  poster?: string;
+  posterUrl?: string;
+  durationSec?: number;
+  fps?: number;
+  frames?: number;
   trigger?: string;
   etiqueta?: string;
   createdAt: string;
@@ -118,6 +126,12 @@ export function PhotoGalleryModal({
     [activeIndex, items]
   );
 
+  const videos = useMemo(
+    () => items.filter((it) => it.tipo === 'video').length,
+    [items]
+  );
+  const fotos = items.length - videos;
+
   const handleDownload = (item: GaleriaItem) => {
     const a = document.createElement('a');
     a.href = item.url;
@@ -129,7 +143,11 @@ export function PhotoGalleryModal({
   };
 
   const handleDelete = async (item: GaleriaItem) => {
-    if (!window.confirm('¿Borrar esta foto de la galería? El chat no se modifica.')) {
+    if (
+      !window.confirm(
+        `¿Borrar este ${item.tipo === 'video' ? 'video' : 'contenido'} de la galería? El chat no se modifica.`
+      )
+    ) {
       return;
     }
     setDeletingId(item.id);
@@ -166,7 +184,9 @@ export function PhotoGalleryModal({
             Galería de {personajeNombre}
           </h2>
           <p className="text-xs text-slate-400">
-            {items.length} {items.length === 1 ? 'foto' : 'fotos'} · tocá una para verla
+            {fotos} {fotos === 1 ? 'foto' : 'fotos'}
+            {videos > 0 ? ` · ${videos} ${videos === 1 ? 'video' : 'videos'}` : ''}
+            {' · '}tocá para ver
           </p>
         </div>
         <button
@@ -211,8 +231,8 @@ export function PhotoGalleryModal({
               Todavía no hay fotos de {personajeNombre}
             </p>
             <p className="text-xs text-slate-400 max-w-[280px]">
-              En el chat escribí “Mandame una selfie” o “Send me a selfie” y la foto
-              aparece acá y en la conversación.
+              En el chat escribí “Mandame una selfie” o “Mandame un video” (también
+              “Send me a selfie / a video”) y aparece acá y en la conversación.
             </p>
           </div>
         ) : (
@@ -223,21 +243,48 @@ export function PhotoGalleryModal({
                 type="button"
                 onClick={() => setActiveIndex(idx)}
                 className="group relative aspect-[4/5] overflow-hidden rounded-xl border border-white/10 bg-slate-900 cursor-pointer focus:outline-none focus:ring-2 focus:ring-violet-400"
-                aria-label={`Abrir foto: ${item.etiqueta || 'foto'}`}
+                aria-label={`Abrir ${item.tipo === 'video' ? 'video' : 'foto'}: ${item.etiqueta || 'contenido'}`}
               >
-                <img
-                  src={item.url}
-                  alt={item.etiqueta || `Foto de ${personajeNombre}`}
-                  loading="lazy"
-                  referrerPolicy="no-referrer"
-                  className="absolute inset-0 w-full h-full object-cover transition-transform duration-200 group-hover:scale-105"
-                />
+                {item.tipo === 'video' ? (
+                  item.posterUrl ? (
+                    <img
+                      src={item.posterUrl}
+                      alt={item.etiqueta || `Video de ${personajeNombre}`}
+                      loading="lazy"
+                      referrerPolicy="no-referrer"
+                      className="absolute inset-0 w-full h-full object-cover transition-transform duration-200 group-hover:scale-105"
+                    />
+                  ) : (
+                    <video
+                      src={item.url}
+                      muted
+                      playsInline
+                      preload="metadata"
+                      className="absolute inset-0 w-full h-full object-cover"
+                    />
+                  )
+                ) : (
+                  <img
+                    src={item.url}
+                    alt={item.etiqueta || `Foto de ${personajeNombre}`}
+                    loading="lazy"
+                    referrerPolicy="no-referrer"
+                    className="absolute inset-0 w-full h-full object-cover transition-transform duration-200 group-hover:scale-105"
+                  />
+                )}
+                {item.tipo === 'video' && (
+                  <span className="absolute top-1.5 right-1.5 flex items-center gap-1 rounded-full bg-black/70 px-1.5 py-0.5 text-[10px] font-medium text-white">
+                    <Play className="w-3 h-3 fill-current" />
+                    {item.durationSec ? `${item.durationSec.toFixed(1)}s` : 'video'}
+                  </span>
+                )}
                 <span className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 to-transparent px-2 pt-6 pb-1.5 text-left">
                   <span className="block text-[11px] font-medium text-white truncate">
-                    {item.etiqueta || 'foto'}
+                    {item.etiqueta || (item.tipo === 'video' ? 'video' : 'foto')}
                   </span>
                   <span className="block text-[10px] text-white/60">
                     {formatFecha(item.createdAt)}
+                    {item.motor === 'colab' ? ' · GPU' : ''}
                   </span>
                 </span>
               </button>
@@ -312,13 +359,29 @@ export function PhotoGalleryModal({
             >
               <ChevronLeft className="w-6 h-6" />
             </button>
-            <img
-              src={activeItem.url}
-              alt={activeItem.etiqueta || `Foto de ${personajeNombre}`}
-              referrerPolicy="no-referrer"
-              className="max-h-full max-w-full object-contain rounded-lg"
-              onClick={(e) => e.stopPropagation()}
-            />
+            {activeItem.tipo === 'video' ? (
+              <video
+                key={activeItem.id}
+                src={activeItem.url}
+                poster={activeItem.posterUrl}
+                controls
+                autoPlay
+                muted
+                loop
+                playsInline
+                preload="metadata"
+                className="max-h-full max-w-full h-auto w-auto object-contain rounded-lg bg-black"
+                onClick={(e) => e.stopPropagation()}
+              />
+            ) : (
+              <img
+                src={activeItem.url}
+                alt={activeItem.etiqueta || `Foto de ${personajeNombre}`}
+                referrerPolicy="no-referrer"
+                className="max-h-full max-w-full object-contain rounded-lg"
+                onClick={(e) => e.stopPropagation()}
+              />
+            )}
             <button
               type="button"
               onClick={(e) => {

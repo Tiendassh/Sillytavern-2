@@ -296,6 +296,89 @@ export function parsePhotoRequest(rawText: string): PhotoRequestParse {
   return { isPhotoRequest: true, shot, lugar, ropa, etiqueta, matched: norm.slice(0, 80) };
 }
 
+export interface VideoRequestParse {
+  isVideoRequest: boolean;
+  /** Acción pedida ("bailando", "sonriendo"…), en español, para el prompt. */
+  accion: string;
+  /** Encuadre heredado del pedido de foto si lo hubiera. */
+  shot: string;
+  lugar: string;
+  ropa: string;
+  etiqueta: string;
+  matched?: string;
+}
+
+/**
+ * Detecta pedidos explícitos de video corto (ES/EN). Se evalúa ANTES de
+ * parsePhotoRequest para que "mandame un video" nunca se confunda con una foto
+ * y para que "un video tuyo" no dispare la galería de imágenes.
+ */
+export function parseVideoRequest(rawText: string): VideoRequestParse {
+  const norm = normalizeTextForCompare(rawText || '').replace(/\s+/g, ' ');
+  const empty: VideoRequestParse = {
+    isVideoRequest: false,
+    accion: '',
+    shot: 'plano medio vertical',
+    lugar: '',
+    ropa: '',
+    etiqueta: 'video',
+  };
+  if (!norm) return empty;
+
+  // "videollamada", "videojuego", "videoclub" no son pedidos de video.
+  const noun = /\b(video|videito|videito tuyo|clip|clips|reel|reels|cortito|grabacion|animacion)\b/.test(
+    norm
+  );
+  const recordYourself = /\b(grabate|grabate algo|grabate un|grabame|grabarme|filmate|filmame|filmarte|record yourself)\b/.test(
+    norm
+  );
+  const askVerb = /\b(manda(?:me|te|rme|rte)?|pasame|pasa(?:me)?|enviame|envia(?:me)?|mostra(?:me|l)?|muestra(?:me)?|dejame ver|quiero ver|quisiera ver|puedo ver|hace(?:me)?|hacerme|send(?: me)?|show(?: me)?|make(?: me)?|send me a|show me a|make me a|can i see|let me see)\b/.test(
+    norm
+  );
+  const ofYou = /\b(un video tuyo|video tuyo|un videito tuyo|video de vos|video de ti|video of you|a video of you)\b/.test(
+    norm
+  );
+  const negated = /\b(no (?:me )?(?:mandes|envies|quiero|hace)|sin video|nada de video)\b/.test(norm);
+
+  const shortAsk = /\b(video corto|video cortito|videito|un video)\b/.test(norm);
+  const isVideoRequest =
+    !negated && (ofYou || recordYourself || (noun && askVerb) || (shortAsk && askVerb));
+  if (!isVideoRequest) return empty;
+
+  let accion = '';
+  const acciones: Array<[RegExp, string]> = [
+    [/\b(bailando|bailar|bailas|perreando|perrear)\b/, 'bailando sensual al ritmo de la música'],
+    [/\b(sonriendo|sonreir|sonrisa|riendo|reite|risa)\b/, 'sonriendo y riéndose mirando a cámara'],
+    [/\b(desnudandote|desvistiendote|sacandote la ropa|striptease|strip)\b/, 'sacándose la ropa lentamente'],
+    [/\b(ducha|banando|banarte|shower)\b/, 'bajo la ducha, agua cayendo sobre la piel'],
+    [/\b(cama|acostada|acostado|en la cama|bed)\b/, 'acostada en la cama, moviéndose lento'],
+    [/\b(playa|beach)\b/, 'en la playa, viento en el pelo'],
+    [/\b(beso|besando|kiss)\b/, 'mandando un beso a cámara'],
+    [/\b(guinando|guiño|wink)\b/, 'guiñando un ojo y sonriendo'],
+    [/\b(saludando|saluda|hola)\b/, 'saludando a cámara con la mano'],
+  ];
+  accion = acciones.find(([re]) => re.test(norm))?.[1] || '';
+
+  const base = parsePhotoRequest(rawText);
+  const etiqueta = accion.includes('bailando')
+    ? 'bailando'
+    : accion.includes('ropa')
+      ? 'desnudandose'
+      : accion.includes('ducha')
+        ? 'ducha'
+        : 'video';
+
+  return {
+    isVideoRequest: true,
+    accion,
+    shot: base.isPhotoRequest ? base.shot : 'plano medio vertical de celular',
+    lugar: base.lugar,
+    ropa: base.ropa,
+    etiqueta,
+    matched: norm.slice(0, 80),
+  };
+}
+
 function conflictsWithFixedProfileFields(
   candidate: string,
   profile: UserProfile

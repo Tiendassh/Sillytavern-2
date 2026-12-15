@@ -198,3 +198,43 @@
     max-width: 100%;
   }
 }
+
+
+/* ---------------------------------------------------------------------------
+   Rediseño móvil: legibilidad, targets táctiles y secciones compactas.
+--------------------------------------------------------------------------- */
+@media (max-width: 640px) {
+  html,
+  body {
+    font-size: 15px;
+  }
+
+  select,
+  input[type='text'],
+  input[type='url'],
+  input[type='number'],
+  textarea {
+    min-height: 44px;
+    font-size: 16px !important;
+  }
+
+  main button,
+  aside button,
+  header button,
+  [role='dialog'] button {
+    min-height: 44px;
+  }
+
+  .panel-surface,
+  .glass-panel {
+    padding: 14px;
+  }
+}
+
+.settings-collapsible summary {
+  cursor: pointer;
+  list-style: none;
+}
+.settings-collapsible summary::-webkit-details-marker {
+  display: none;
+}

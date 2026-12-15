@@ -31,6 +31,7 @@ import type {
   ChatProvider,
   ImageGenConfig,
   ImageGenSource,
+  MediaProviderStatus,
   ModelValidationResult,
   MotorPresetCollection,
   SceneState,
@@ -95,6 +96,7 @@ interface ConfigMenuModalProps {
   chatConfig?: ChatModelConfig;
   imageConfig?: ImageGenConfig;
   motorPresets?: MotorPresetCollection;
+  mediaStatus?: MediaProviderStatus | null;
   onChangeChatConfig?: (patch: Partial<ChatModelConfig>) => void;
   onChangeImageConfig?: (patch: Partial<ImageGenConfig>) => void;
   onChangeMotorPresets?: (next: MotorPresetCollection) => void;
@@ -168,6 +170,7 @@ export function ConfigMenuModal({
   chatConfig,
   imageConfig,
   motorPresets = DEFAULT_MOTOR_PRESET_COLLECTION,
+  mediaStatus = null,
   onChangeChatConfig,
   onChangeImageConfig,
   onChangeMotorPresets,
@@ -1096,7 +1099,7 @@ export function ConfigMenuModal({
                             setSelectedModel(found.customModel);
                           }
                         }}
-                        className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-violet-400"
+                        className="w-full min-h-[44px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
                       >
                         <option value="">Personalizado / Manual</option>
                         {motorPresets.chatPresets.map((p) => (
@@ -1170,7 +1173,7 @@ export function ConfigMenuModal({
                           })
                         }
                         placeholder="http://127.0.0.1:11434 o https://....trycloudflare.com"
-                        className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
+                        className="w-full min-h-[44px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
                       />
                     </div>
                     <div>
@@ -1192,7 +1195,7 @@ export function ConfigMenuModal({
                           }
                         }}
                         placeholder="llama3.2:3b"
-                        className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
+                        className="w-full min-h-[44px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
                       />
                     </div>
                   </div>
@@ -1233,10 +1236,10 @@ export function ConfigMenuModal({
                 <section className="rounded-xl border border-slate-800 bg-[#131922] p-5 space-y-4">
                   <div>
                     <h3 className="text-sm font-semibold text-slate-100">
-                      Medios en el chat (imagen y/o video)
+                      Medios en el chat
                     </h3>
                     <p className="text-xs text-slate-400 mt-0.5">
-                      Definí si la escena genera foto, video AnimateDiff o ambos. El default es solo imagen.
+                      Solo se habilitan las opciones disponibles.
                     </p>
                   </div>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -1251,12 +1254,12 @@ export function ConfigMenuModal({
                             mediaMode: e.target.value as ChatMediaMode,
                           })
                         }
-                        className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-violet-400"
+                        className="w-full min-h-[44px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
                       >
                         <option value="off">Sin medios</option>
-                        <option value="image">Solo imagen</option>
-                        <option value="video">Solo video (AnimateDiff)</option>
-                        <option value="both">Imagen y video</option>
+                        <option value="image" disabled={mediaStatus?.canGenerateImage === false}>Solo imagen</option>
+                        <option value="video" disabled={mediaStatus?.canGenerateVideo !== true}>Solo video</option>
+                        <option value="both" disabled={mediaStatus?.canGenerateImage === false || mediaStatus?.canGenerateVideo !== true}>Imagen y video</option>
                       </select>
                     </div>
                     <div>
@@ -1265,12 +1268,13 @@ export function ConfigMenuModal({
                       </label>
                       <input
                         type="url"
+                        disabled={mediaStatus?.canGenerateVideo !== true}
                         value={chatConfig.videoEndpointUrl || ''}
                         onChange={(e) =>
                           onChangeChatConfig({ videoEndpointUrl: e.target.value })
                         }
                         placeholder="https://....trycloudflare.com"
-                        className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
+                        className="w-full min-h-[44px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
                       />
                     </div>
                   </div>
@@ -1324,7 +1328,7 @@ export function ConfigMenuModal({
                           });
                           setSdModalResult(null);
                         }}
-                        className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-violet-400"
+                        className="w-full min-h-[44px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
                       >
                         <option value="">Personalizado / Manual</option>
                         {selectableImagePresets.map((p) => (
@@ -1344,7 +1348,7 @@ export function ConfigMenuModal({
                         onChange={(e) =>
                           onChangeImageConfig({ source: e.target.value as ImageGenSource })
                         }
-                        className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-violet-400"
+                        className="w-full min-h-[44px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
                       >
                         <option value="automatic1111">Automatic1111 / Stable Diffusion (Colab / Local)</option>
                         <option value="auto">Automático (Automatic1111 si hay URL, sino Gemini)</option>
