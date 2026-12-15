@@ -173,12 +173,17 @@ export function PhotoGalleryModal({
 
   return (
     <div
-      className="fixed inset-0 z-[70] flex flex-col bg-[#0a0a0c]/97 backdrop-blur-md"
-      role="dialog"
-      aria-modal="true"
-      aria-label={`Galería de ${personajeNombre}`}
+      className="fixed inset-0 z-[70] flex items-end sm:items-center justify-center bg-[#2d1b33]/35 backdrop-blur-sm p-0 sm:p-5"
+      onClick={onClose}
     >
-      <header className="shrink-0 flex items-center gap-2 px-3 pt-[max(0.75rem,env(safe-area-inset-top))] pb-2 border-b border-white/10">
+      <div
+        className="candy-sheet w-full sm:max-w-5xl h-[92dvh] sm:h-[88dvh] rounded-t-[28px] sm:rounded-[28px] flex flex-col overflow-hidden bg-white"
+        onClick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Galería de ${personajeNombre}`}
+      >
+      <header className="shrink-0 flex items-center gap-2 px-4 pt-[max(0.9rem,env(safe-area-inset-top))] pb-3 border-b border-[#f1e3f3] bg-white">
         <div className="min-w-0 flex-1">
           <h2 className="font-display text-base font-semibold text-slate-100 truncate">
             Galería de {personajeNombre}
@@ -210,7 +215,7 @@ export function PhotoGalleryModal({
         </button>
       </header>
 
-      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-2 py-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
+      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 py-3 pb-[max(1rem,env(safe-area-inset-bottom))] bg-[#fdf8fc]">
         {error && (
           <div className="mx-1 mb-3 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-200">
             {error}
@@ -295,7 +300,7 @@ export function PhotoGalleryModal({
 
       {activeItem && (
         <div
-          className="fixed inset-0 z-[80] flex flex-col bg-black/95"
+          className="candy-visor fixed inset-0 z-[80] flex flex-col bg-black/95"
           role="dialog"
           aria-modal="true"
           aria-label="Foto ampliada"
@@ -403,6 +408,7 @@ export function PhotoGalleryModal({
           </div>
         </div>
       )}
+      </div>
     </div>
   );
 }

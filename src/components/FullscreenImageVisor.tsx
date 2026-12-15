@@ -92,7 +92,7 @@ export function FullscreenImageVisor({
 
   return (
     <div
-      className="fixed inset-0 z-[80] flex flex-col justify-between select-none touch-none"
+      className="candy-visor fixed inset-0 z-[80] flex flex-col justify-between select-none touch-none"
       style={{ backgroundColor: `rgba(5, 8, 13, ${backdropOpacity})` }}
       role="dialog"
       aria-modal="true"

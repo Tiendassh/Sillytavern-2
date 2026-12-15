@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Menu, Plus, Search, Settings, Trash2, Upload, X } from 'lucide-react';
+import { BookOpen, Menu, MessageCircle, Plus, Search, Settings, SlidersHorizontal, Trash2, Upload, Users, X } from 'lucide-react';
 import type {
   AutodetectChatResponse,
   CharacterCard,
@@ -2302,146 +2302,107 @@ export default function App() {
     );
   }, [characters, charSearch]);
 
-  const navItems: Array<{ id: ActiveTab; label: string }> = [
-    { id: 'chat', label: 'Chat' },
-    { id: 'characters', label: 'Personajes y Voz' },
-    { id: 'worlds', label: 'Mundos' },
-    { id: 'settings', label: 'Motores, Voz y Backup' },
+  const navItems: Array<{
+    id: ActiveTab;
+    label: string;
+    short: string;
+    icon: typeof MessageCircle;
+  }> = [
+    { id: 'chat', label: 'Chat', short: 'Chat', icon: MessageCircle },
+    { id: 'characters', label: 'Personajes', short: 'Personajes', icon: Users },
+    { id: 'worlds', label: 'Mundos', short: 'Mundos', icon: BookOpen },
+    { id: 'settings', label: 'Ajustes', short: 'Ajustes', icon: SlidersHorizontal },
   ];
 
-  const isChatBroadcastMode = activeTab === 'chat';
+  const activeNav = navItems.find((item) => item.id === activeTab) ?? navItems[0];
 
   return (
-    <div className="h-[var(--tg-viewport-stable-height,100dvh)] flex flex-col bg-[#0a0a0c] text-[#f2f2f2] overflow-hidden">
-      {/* 3-Zone Top Bar (hidden in broadcast chat mode; Capa 2 takes over cleanly) */}
-      {!isChatBroadcastMode && (
-      <header className="shrink-0 min-h-14 flex flex-wrap items-center justify-between gap-2 px-2.5 sm:px-5 py-1.5 border-b border-slate-800/90 bg-[#11161f]">
-        <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
-          <button
-            type="button"
-            onClick={() => setSidebarOpen((v) => !v)}
-            className="lg:hidden p-1.5 rounded-md text-slate-300 hover:bg-slate-800 cursor-pointer"
-            aria-label="Abrir lista de personajes"
-          >
-            {sidebarOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
-          </button>
-          <span className="font-display text-sm sm:text-lg font-bold tracking-tight text-slate-100 whitespace-nowrap shrink-0">
-            <span className="sm:hidden">ST Voz</span>
-            <span className="hidden sm:inline">SillyTavern Voz</span>
-          </span>
-        </div>
-
-        <nav
-          aria-label="Vistas principales"
-          className="order-3 w-full sm:order-none sm:w-auto flex items-center gap-1 sm:gap-2 overflow-x-auto pb-0.5"
-        >
+    <div className="candy-app h-[var(--tg-viewport-stable-height,100dvh)] flex overflow-hidden candy-shell text-[#2d1b33]">
+      {/* Sidebar: icon rail + character list */}
+      <aside
+        className={`${
+          sidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
+        } fixed lg:static inset-y-0 left-0 z-40 flex w-[min(92vw,360px)] lg:w-[336px] shrink-0 transition-transform duration-200 shadow-2xl lg:shadow-none`}
+      >
+        {/* Icon rail */}
+        <div className="candy-rail w-[58px] lg:w-[68px] shrink-0 flex flex-col items-center py-4 gap-1.5">
+          <div className="candy-gradient w-10 h-10 rounded-2xl flex items-center justify-center text-white font-display font-bold text-sm shadow-[0_6px_18px_rgba(244,63,142,0.3)] mb-3 select-none">
+            ST
+          </div>
           {navItems.map((item) => {
+            const Icon = item.icon;
             const active = activeTab === item.id;
             return (
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setActiveTab(item.id)}
-                className={`relative min-h-[44px] px-3 rounded-lg text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                onClick={() => {
+                  setActiveTab(item.id);
+                  setSidebarOpen(false);
+                }}
+                className={`relative w-11 h-11 rounded-2xl flex items-center justify-center transition-all cursor-pointer ${
                   active
-                    ? 'text-violet-200 bg-violet-400/15'
-                    : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800/60'
+                    ? 'candy-gradient text-white shadow-[0_6px_18px_rgba(244,63,142,0.28)]'
+                    : 'text-[#8a7891] hover:text-[#be185d] hover:bg-white/80'
                 }`}
+                aria-label={item.label}
+                title={item.label}
               >
-                {item.label}
+                <Icon className="w-5 h-5" />
               </button>
             );
           })}
-        </nav>
-
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => setAvatarVisorOpen(true)}
-            className="inline-flex items-center gap-2 pr-2 py-0.5 rounded-full hover:bg-slate-800/70 transition-colors cursor-pointer shrink-0"
-            title={`Ver foto de ${activeCharacter.name}`}
-            aria-label={`Ver avatar de ${activeCharacter.name}`}
-          >
-            <Avatar
-              src={activeCharacter.avatar}
-              name={activeCharacter.name}
-              size="header"
-              speaking={isPlaying}
-            />
-            <span className="hidden xl:inline text-xs font-medium text-slate-200 max-w-[96px] truncate">
-              {activeCharacter.name}
-            </span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setConfigMenuTab('models');
-              setConfigMenuOpen(true);
-            }}
-            className="inline-flex items-center gap-1.5 min-h-[44px] px-2.5 sm:px-3 text-xs font-medium rounded-lg border border-slate-700 bg-[#151c28] text-slate-200 hover:border-violet-400/60 hover:text-violet-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            aria-label="Menú de configuración"
-            title="Menú de configuración (Tu perfil, Modelos, Parámetros, System Prompt, Presets, Stop Strings)"
-          >
-            <Settings className="w-4 h-4" />
-            <span className="hidden md:inline">Configurar</span>
-          </button>
-          <input
-            ref={importCardInputRef}
-            type="file"
-            accept=".json,.png,application/json,image/png"
-            className="hidden"
-            onChange={(e) => {
-              const file = e.target.files?.[0];
-              e.target.value = '';
-              if (file) void handleImportCharacterCard(file);
-            }}
-          />
-          <button
-            type="button"
-            onClick={() => importCardInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 min-h-[44px] px-2.5 sm:px-3.5 text-xs font-semibold rounded-lg border border-slate-700 bg-[#151c28] text-slate-200 hover:border-violet-400/60 hover:text-violet-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            aria-label="Importar personaje"
-            title="Importar tarjeta de personaje (.json o .png con metadatos)"
-          >
-            <Upload className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Importar personaje</span>
-          </button>
-          <button
-            type="button"
-            onClick={handleCreateCharacter}
-            className="inline-flex items-center gap-1.5 min-h-[44px] px-2.5 sm:px-3.5 text-xs font-semibold rounded-lg bg-violet-400 text-slate-950 hover:bg-violet-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            aria-label="Nuevo Personaje"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Nuevo Personaje</span>
-          </button>
+          <div className="mt-auto flex flex-col items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setConfigMenuTab('profile');
+                setConfigMenuOpen(true);
+                setSidebarOpen(false);
+              }}
+              className="rounded-full cursor-pointer ring-2 ring-white shadow-[0_4px_14px_rgba(190,110,180,0.2)]"
+              aria-label="Tu perfil"
+              title="Tu perfil"
+            >
+              <Avatar src={userPersona.avatar} name={effectiveUiUserName} size="header" />
+            </button>
+          </div>
         </div>
-      </header>
-      )}
 
-      {/* Main Workspace */}
-      <div className="flex-1 flex min-h-0 relative">
-        {/* Character Sidebar (hidden in broadcast chat mode; accessible from Capa 2 menu) */}
-        {!isChatBroadcastMode && (
-        <aside
-          className={`${
-            sidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
-          } fixed lg:static top-14 bottom-0 lg:inset-y-0 left-0 z-30 w-[86vw] max-w-[320px] lg:w-[280px] shrink-0 bg-[#11161f] border-r border-slate-800/90 flex flex-col transition-transform duration-200`}
-        >
-          <div className="p-3.5 border-b border-slate-800/80">
+        {/* Character list panel */}
+        <div className="candy-sidebar flex-1 min-w-0 flex flex-col">
+          <div className="px-4 pt-4 pb-3">
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <div className="min-w-0">
+                <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#a594ab]">
+                  {activeNav.label}
+                </div>
+                <div className="font-display text-lg font-bold text-[#2d1b33] truncate">
+                  {activeTab === 'chat' ? 'Tus personajes' : activeNav.label}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSidebarOpen(false)}
+                className="lg:hidden w-10 h-10 rounded-full flex items-center justify-center text-[#8a7891] hover:bg-white cursor-pointer"
+                aria-label="Cerrar panel"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
             <div className="relative">
-              <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Search className="w-4 h-4 text-[#a594ab] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={charSearch}
                 onChange={(e) => setCharSearch(e.target.value)}
                 placeholder="Buscar personaje..."
-                className="w-full min-h-[44px] rounded-lg bg-[#0d1117] border border-slate-800 pl-8 pr-3 py-2 text-sm text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-violet-400"
+                className="w-full min-h-[44px] rounded-full bg-white border border-[#f1e3f3] pl-10 pr-4 py-2 text-sm text-[#2d1b33] placeholder:text-[#b7a6bd] focus:outline-none focus:border-pink-300 focus:ring-2 focus:ring-pink-100 shadow-[0_2px_10px_rgba(190,110,180,0.06)]"
               />
             </div>
           </div>
 
-          <div className="flex-1 overflow-y-auto p-2.5 space-y-1">
+          <div className="flex-1 overflow-y-auto px-2.5 pb-3 grid grid-cols-2 gap-2 content-start lg:flex lg:flex-col lg:gap-1.5">
             {filteredCharacters.map((char) => {
               const isSelected = char.id === activeCharacter.id;
               const msgCount = sessions[char.id]?.messages.length ?? 1;
@@ -2450,10 +2411,10 @@ export default function App() {
               return (
                 <div
                   key={char.id}
-                  className={`group flex items-center gap-1 rounded-xl border transition-colors ${
+                  className={`group relative rounded-2xl border transition-all ${
                     isSelected
-                      ? 'bg-[#1a2230] border-violet-400/40'
-                      : 'bg-transparent border-transparent hover:bg-slate-800/40'
+                      ? 'bg-[#fdf2fa] border-pink-200 shadow-[0_4px_16px_rgba(244,63,142,0.12)]'
+                      : 'bg-white/70 border-transparent hover:bg-white hover:border-[#f1e3f3]'
                   }`}
                 >
                   <button
@@ -2465,19 +2426,26 @@ export default function App() {
                         setActiveTab('chat');
                       }
                     }}
-                    className="min-w-0 flex-1 text-left flex items-center gap-3 p-2.5 min-h-[52px] cursor-pointer"
+                    className="w-full min-w-0 text-left flex flex-col items-center text-center gap-2 p-2.5 min-h-[52px] cursor-pointer lg:flex-row lg:text-left lg:gap-3 lg:p-2.5"
                   >
-                    <Avatar src={char.avatar} name={char.name} size="md" />
-                    <div className="min-w-0 flex-1">
-                      <div className="text-sm font-semibold text-slate-100 truncate">
+                    <Avatar src={char.avatar} name={char.name} size="md" online />
+                    <div className="min-w-0 w-full flex-1">
+                      <div className="text-[13px] lg:text-sm font-semibold text-[#2d1b33] truncate">
                         {char.name}
                       </div>
-                      <div className="text-xs text-slate-400 truncate flex items-center gap-1.5 font-mono-tabular">
-                        <span className="truncate">
+                      <div className="text-[11px] text-[#8a7891] truncate flex items-center justify-center gap-1 lg:justify-start">
+                        <span className="hidden sm:inline lg:hidden">
                           {charWorld ? charWorld.name : 'Sin mundo'}
                         </span>
-                        <span aria-hidden="true">·</span>
-                        <span className="shrink-0">{msgCount} msgs</span>
+                        <span className="hidden lg:inline truncate">
+                          {charWorld ? charWorld.name : 'Sin mundo'}
+                        </span>
+                        <span className="hidden lg:inline" aria-hidden="true">·</span>
+                        <span className="hidden lg:inline shrink-0">{msgCount} msgs</span>
+                      </div>
+                      <div className="mt-1 inline-flex items-center gap-1 text-[10px] font-medium text-emerald-600">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                        Online
                       </div>
                     </div>
                   </button>
@@ -2488,7 +2456,7 @@ export default function App() {
                       handleDeleteCharacter(char.id);
                     }}
                     disabled={characters.length <= 1}
-                    className="mr-1.5 h-11 w-11 shrink-0 inline-flex items-center justify-center rounded-lg text-slate-500 hover:text-rose-300 hover:bg-rose-500/10 disabled:opacity-30 cursor-pointer"
+                    className="absolute top-1.5 right-1.5 lg:top-1/2 lg:-translate-y-1/2 lg:right-1.5 h-8 w-8 lg:h-9 lg:w-9 shrink-0 inline-flex items-center justify-center rounded-full bg-white/90 text-[#b7a6bd] hover:text-rose-500 hover:bg-rose-50 disabled:opacity-30 cursor-pointer opacity-0 group-hover:opacity-100 focus:opacity-100 max-lg:opacity-100"
                     aria-label={`Borrar personaje ${char.name}`}
                     title="Borrar personaje"
                   >
@@ -2497,16 +2465,21 @@ export default function App() {
                 </div>
               );
             })}
+            {filteredCharacters.length === 0 && (
+              <div className="col-span-2 lg:col-span-1 px-3 py-6 text-center text-xs text-[#8a7891]">
+                Sin resultados
+              </div>
+            )}
           </div>
 
-          <div className="p-3.5 border-t border-slate-800/80 flex items-center gap-3">
+          <div className="p-3 border-t border-[#f1e3f3] flex items-center gap-3 bg-white/60">
             <Avatar src={userPersona.avatar} name={effectiveUiUserName} size="md" />
             <div className="min-w-0 flex-1">
-              <div className="text-xs font-semibold text-slate-200 truncate">
+              <div className="text-xs font-semibold text-[#2d1b33] truncate">
                 {effectiveUiUserName}
               </div>
-              <div className="text-[11px] text-slate-400 truncate">
-                Tu perfil activo
+              <div className="text-[11px] text-[#8a7891] truncate">
+                Tu perfil
               </div>
             </div>
             <button
@@ -2516,20 +2489,96 @@ export default function App() {
                 setConfigMenuOpen(true);
                 setSidebarOpen(false);
               }}
-              className="text-xs text-violet-300 hover:text-violet-200 whitespace-nowrap shrink-0 cursor-pointer"
+              className="text-[11px] font-semibold text-[#f43f8e] hover:text-[#be185d] whitespace-nowrap shrink-0 cursor-pointer px-2.5 py-1.5 rounded-full bg-pink-50"
             >
-              Tu perfil
+              Editar
             </button>
           </div>
-        </aside>
-        )}
+        </div>
+      </aside>
 
-        {/* Mobile sidebar backdrop */}
-        {!isChatBroadcastMode && sidebarOpen && (
-          <div
-            className="fixed inset-0 top-14 bg-black/60 z-20 lg:hidden"
-            onClick={() => setSidebarOpen(false)}
-          />
+      {/* Mobile sidebar backdrop */}
+      {sidebarOpen && (
+        <div
+          className="fixed inset-0 bg-[#2d1b33]/35 backdrop-blur-[2px] z-30 lg:hidden"
+          onClick={() => setSidebarOpen(false)}
+        />
+      )}
+
+      <div className="flex-1 min-w-0 flex flex-col min-h-0">
+        {/* Top bar for non-chat views */}
+        {activeTab !== 'chat' && (
+          <header className="shrink-0 min-h-14 flex items-center justify-between gap-2 px-3 sm:px-5 py-2 border-b border-[#f1e3f3] bg-white/80 backdrop-blur-xl">
+            <div className="flex items-center gap-2 min-w-0">
+              <button
+                type="button"
+                onClick={() => setSidebarOpen(true)}
+                className="lg:hidden w-11 h-11 rounded-2xl flex items-center justify-center text-[#5c4a64] hover:bg-pink-50 cursor-pointer shrink-0"
+                aria-label="Abrir lista de personajes"
+              >
+                {sidebarOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+              </button>
+              <h1 className="font-display text-base sm:text-lg font-bold text-[#2d1b33] truncate">
+                {activeNav.label}
+              </h1>
+            </div>
+
+            <nav
+              aria-label="Vistas principales"
+              className="hidden md:flex items-center gap-1"
+            >
+              {navItems.map((item) => {
+                const active = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setActiveTab(item.id)}
+                    className={`min-h-[40px] px-3.5 rounded-full text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      active
+                        ? 'bg-[#fdf2fa] text-[#be185d] border border-pink-200'
+                        : 'text-[#8a7891] hover:text-[#be185d] hover:bg-pink-50 border border-transparent'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </nav>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              <input
+                ref={importCardInputRef}
+                type="file"
+                accept=".json,.png,application/json,image/png"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (file) void handleImportCharacterCard(file);
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => importCardInputRef.current?.click()}
+                className="candy-btn candy-btn--soft !min-h-[40px] !px-2.5 sm:!px-3.5"
+                aria-label="Importar personaje"
+                title="Importar personaje (.json o .png)"
+              >
+                <Upload className="w-4 h-4" />
+                <span className="hidden sm:inline">Importar</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleCreateCharacter}
+                className="candy-btn candy-btn--primary !min-h-[40px] !px-2.5 sm:!px-3.5"
+                aria-label="Nuevo personaje"
+              >
+                <Plus className="w-4 h-4" />
+                <span className="hidden sm:inline">Nuevo</span>
+              </button>
+            </div>
+          </header>
         )}
 
         {/* Active Viewport */}
@@ -2585,6 +2634,7 @@ export default function App() {
               }}
               onGoToCharacterEdit={() => setActiveTab('characters')}
               onOpenChatSettings={() => setActiveTab('settings')}
+              onOpenSidebar={() => setSidebarOpen(true)}
               visorOpen={avatarVisorOpen}
               onOpenAvatarVisor={() => setAvatarVisorOpen(true)}
               onCloseAvatarVisor={() => setAvatarVisorOpen(false)}
@@ -2777,13 +2827,13 @@ export default function App() {
       />
 
       {importStatus && (
-        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 max-w-[92vw] sm:max-w-md">
+        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 max-w-[92vw] sm:max-w-md">
           <div
             className={
-              'rounded-lg border px-3.5 py-2.5 text-xs shadow-lg backdrop-blur ' +
+              'rounded-2xl border px-4 py-3 text-xs shadow-xl backdrop-blur ' +
               (importStatus.kind === 'ok'
-                ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-100'
-                : 'border-rose-400/40 bg-rose-500/15 text-rose-100')
+                ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                : 'border-rose-200 bg-rose-50 text-rose-700')
             }
           >
             <div className="flex items-start gap-2">
@@ -2791,7 +2841,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setImportStatus(null)}
-                className="text-slate-300 hover:text-white cursor-pointer"
+                className="text-[#8a7891] hover:text-[#2d1b33] cursor-pointer"
                 aria-label="Cerrar aviso"
               >
                 <X className="w-3.5 h-3.5" />

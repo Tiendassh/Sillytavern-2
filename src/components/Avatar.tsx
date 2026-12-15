@@ -6,6 +6,7 @@ interface AvatarProps {
   size?: 'header' | 'msg' | 'sm' | 'md' | 'lg' | 'xl' | 'hero' | '2xl';
   shape?: 'circle' | 'rounded';
   speaking?: boolean;
+  online?: boolean;
   className?: string;
 }
 
@@ -21,14 +22,14 @@ const SIZE_CLASSES: Record<NonNullable<AvatarProps['size']>, string> = {
 };
 
 const AVATAR_COLOR_PALETTES = [
-  'from-violet-700/90 via-violet-900 to-slate-950 text-violet-100',
-  'from-rose-700/90 via-rose-950 to-slate-950 text-rose-100',
-  'from-emerald-700/90 via-emerald-950 to-slate-950 text-emerald-100',
-  'from-indigo-700/90 via-indigo-950 to-slate-950 text-indigo-100',
-  'from-violet-700/90 via-violet-950 to-slate-950 text-violet-100',
-  'from-cyan-700/90 via-cyan-950 to-slate-950 text-cyan-100',
-  'from-violet-700/90 via-violet-950 to-slate-950 text-violet-100',
-  'from-teal-700/90 via-teal-950 to-slate-950 text-teal-100',
+  'from-pink-400 via-fuchsia-500 to-violet-500 text-white',
+  'from-rose-400 via-pink-500 to-fuchsia-500 text-white',
+  'from-violet-400 via-purple-500 to-fuchsia-500 text-white',
+  'from-fuchsia-400 via-pink-500 to-rose-400 text-white',
+  'from-purple-400 via-violet-500 to-pink-400 text-white',
+  'from-pink-300 via-rose-400 to-violet-400 text-white',
+  'from-violet-300 via-fuchsia-400 to-pink-400 text-white',
+  'from-rose-300 via-pink-400 to-purple-400 text-white',
 ];
 
 function deriveColorPalette(name: string): string {
@@ -46,6 +47,7 @@ export function Avatar({
   size = 'md',
   shape = 'circle',
   speaking = false,
+  online = false,
   className = '',
 }: AvatarProps) {
   const [failed, setFailed] = useState(false);
@@ -76,8 +78,8 @@ export function Avatar({
   const paletteClass = deriveColorPalette(name);
 
   const ringClass = speaking
-    ? 'border-2 border-violet-300 ring-[3px] ring-violet-300/75 ring-offset-2 ring-offset-[#0d1117]'
-    : 'border-2 border-slate-700/80';
+    ? 'border-2 border-pink-400 ring-[3px] ring-pink-300/60 ring-offset-2 ring-offset-white'
+    : 'border-2 border-white shadow-[0_2px_10px_rgba(190,110,180,0.18)]';
 
   const content =
     !safeSrc || failed ? (
@@ -92,10 +94,16 @@ export function Avatar({
           />
         )}
         <span className="relative z-10">{initials}</span>
+        {online && (
+          <span
+            aria-hidden="true"
+            className="absolute bottom-0 right-0 z-20 h-3 w-3 rounded-full bg-emerald-400 border-2 border-white"
+          />
+        )}
       </div>
     ) : (
       <div
-        className={`relative shrink-0 aspect-square ${radiusClass} ${ringClass} bg-slate-900 overflow-visible ${SIZE_CLASSES[size]} ${className}`}
+        className={`relative shrink-0 aspect-square ${radiusClass} ${ringClass} bg-pink-50 overflow-visible ${SIZE_CLASSES[size]} ${className}`}
       >
         {speaking && (
           <span
@@ -110,6 +118,12 @@ export function Avatar({
           onError={() => setFailed(true)}
           className={`w-full h-full ${radiusClass} object-cover object-[50%_20%] block`}
         />
+        {online && (
+          <span
+            aria-hidden="true"
+            className="absolute bottom-0 right-0 z-20 h-3 w-3 rounded-full bg-emerald-400 border-2 border-white"
+          />
+        )}
       </div>
     );
 
