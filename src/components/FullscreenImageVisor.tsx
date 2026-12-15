@@ -92,7 +92,7 @@ export function FullscreenImageVisor({
 
   return (
     <div
-      className="fixed inset-0 z-[80] flex flex-col justify-between select-none touch-none"
+      className="candy-visor fixed inset-0 z-[80] flex flex-col justify-between select-none touch-none"
       style={{ backgroundColor: `rgba(5, 8, 13, ${backdropOpacity})` }}
       role="dialog"
       aria-modal="true"
@@ -227,7 +227,7 @@ export function FullscreenImageVisor({
               onClose();
               onAction();
             }}
-            className="px-4 py-2 text-xs font-semibold rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-400 cursor-pointer"
+            className="px-4 py-2 text-xs font-semibold rounded-lg bg-violet-400 text-slate-950 hover:bg-violet-300 cursor-pointer"
           >
             {actionLabel}
           </button>

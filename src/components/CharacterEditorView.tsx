@@ -3,6 +3,7 @@ import {
   Camera,
   Download,
   Globe,
+  Images,
   Loader2,
   Plus,
   Trash2,
@@ -42,6 +43,7 @@ interface CharacterEditorViewProps {
   onTestCharacterVoice: (character: CharacterCard) => void;
   generatingPortrait?: boolean;
   onGeneratePortrait?: (character: CharacterCard) => Promise<string | void>;
+  onOpenGallery?: (character: CharacterCard) => void;
 }
 
 export function CharacterEditorView({
@@ -60,6 +62,7 @@ export function CharacterEditorView({
   onTestCharacterVoice,
   generatingPortrait = false,
   onGeneratePortrait,
+  onOpenGallery,
 }: CharacterEditorViewProps) {
   const jsonInputRef = useRef<HTMLInputElement | null>(null);
   const wavInputRef = useRef<HTMLInputElement | null>(null);
@@ -80,7 +83,7 @@ export function CharacterEditorView({
   const [cloningToEleven, setCloningToEleven] = useState(false);
   const [elevenCloneMsg, setElevenCloneMsg] = useState<string | null>(null);
   const [renderVoices, setRenderVoices] = useState<
-    Array<{ id: string; name: string; cloningEngine: string }>
+    Array<{ id: string; name: string; aliases?: string[]; cloningEngine: string }>
   >([]);
 
   const loadElevenVoices = async (refresh = false) => {
@@ -109,7 +112,7 @@ export function CharacterEditorView({
       const res = await apiFetch('/api/render/voices');
       if (!res.ok) return;
       const data = (await res.json()) as {
-        voices?: Array<{ id: string; name: string; cloningEngine: string }>;
+        voices?: Array<{ id: string; name: string; aliases?: string[]; cloningEngine: string }>;
       };
       if (Array.isArray(data.voices)) {
         setRenderVoices(data.voices.filter((v) => Boolean(v.id)));
@@ -293,7 +296,7 @@ export function CharacterEditorView({
             <button
               type="button"
               onClick={onCreateCharacter}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-400 whitespace-nowrap cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-violet-400 text-slate-950 hover:bg-violet-300 whitespace-nowrap cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>Nuevo personaje</span>
@@ -316,7 +319,7 @@ export function CharacterEditorView({
         {/* Tu Usuario */}
         <section className="rounded-xl border border-slate-800 bg-[#131922] p-6 space-y-4">
           <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
-            <UserCheck className="w-4 h-4 text-amber-400" />
+            <UserCheck className="w-4 h-4 text-violet-300" />
             <span>01. Tu Usuario en el Chat ({userPersona.name || 'Tu perfil'})</span>
           </div>
 
@@ -378,7 +381,7 @@ export function CharacterEditorView({
                       onUpdateUserPersona({ name: e.target.value })
                     }
                     placeholder="Tu nombre"
-                    className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
+                    className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
                   />
                 </div>
 
@@ -393,7 +396,7 @@ export function CharacterEditorView({
                       onUpdateUserPersona({ avatar: e.target.value })
                     }
                     placeholder="Sube una foto o pega una URL..."
-                    className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-200 focus:outline-none focus:border-amber-500"
+                    className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-200 focus:outline-none focus:border-violet-400"
                   />
                 </div>
               </div>
@@ -408,7 +411,7 @@ export function CharacterEditorView({
                     onUpdateUserPersona({ description: e.target.value })
                   }
                   rows={2}
-                  className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
+                  className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
                 />
               </div>
             </div>
@@ -447,7 +450,7 @@ export function CharacterEditorView({
                     type="button"
                     disabled={uploadingCharAvatar || generatingPortrait}
                     onClick={() => charAvatarInputRef.current?.click()}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-amber-500 text-slate-950 hover:bg-amber-400 cursor-pointer disabled:opacity-50"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-violet-400 text-slate-950 hover:bg-violet-300 cursor-pointer disabled:opacity-50"
                   >
                     <Camera className="w-3.5 h-3.5" />
                     <span>{uploadingCharAvatar ? 'Subiendo...' : 'Subir foto'}</span>
@@ -466,8 +469,8 @@ export function CharacterEditorView({
                           );
                         });
                       }}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border border-amber-500/50 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25 cursor-pointer disabled:opacity-50"
-                      title="Generar close-up portrait con Automatic1111 o Gemini"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border border-violet-400/50 bg-violet-400/15 text-violet-200 hover:bg-violet-400/25 cursor-pointer disabled:opacity-50"
+                      title="Generar close-up portrait con Colab GPU o SD-Turbo local"
                     >
                       {generatingPortrait ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -477,6 +480,17 @@ export function CharacterEditorView({
                       <span>
                         {generatingPortrait ? 'Generando...' : 'Generar retrato'}
                       </span>
+                    </button>
+                  )}
+                  {onOpenGallery && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenGallery(character)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border border-slate-600 bg-slate-800/70 text-slate-200 hover:border-violet-400/60 hover:text-violet-200 cursor-pointer"
+                      title="Ver las fotos generadas de este personaje"
+                    >
+                      <Images className="w-3.5 h-3.5" />
+                      <span>Galería</span>
                     </button>
                   )}
                   {character.avatar && (
@@ -521,13 +535,13 @@ export function CharacterEditorView({
           <div className="pt-1 pb-5 border-b border-slate-800 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
-                <Globe className="w-4 h-4 text-amber-400" />
+                <Globe className="w-4 h-4 text-violet-300" />
                 <span>Mundo asignado automáticamente a {character.name}</span>
               </div>
               <button
                 type="button"
                 onClick={() => setShowQuickWorld((v) => !v)}
-                className="text-xs text-amber-400 hover:text-amber-300 cursor-pointer"
+                className="text-xs text-violet-300 hover:text-violet-200 cursor-pointer"
               >
                 {showQuickWorld ? 'Cerrar' : '+ Crear mundo nuevo aquí'}
               </button>
@@ -543,7 +557,7 @@ export function CharacterEditorView({
                   onChange={(e) =>
                     onUpdateCharacter({ worldId: e.target.value })
                   }
-                  className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
+                  className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
                 >
                   <option value="">Sin mundo asignado</option>
                   {worlds.map((w) => (
@@ -569,7 +583,7 @@ export function CharacterEditorView({
                   value={newWorldName}
                   onChange={(e) => setNewWorldName(e.target.value)}
                   placeholder="Nombre del nuevo mundo (ej. Mundo de Cami)"
-                  className="flex-1 rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
+                  className="flex-1 rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
                 />
                 <button
                   type="button"
@@ -580,7 +594,7 @@ export function CharacterEditorView({
                     setNewWorldName('');
                     setShowQuickWorld(false);
                   }}
-                  className="px-4 py-2 text-xs font-semibold rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-400 disabled:opacity-40 whitespace-nowrap cursor-pointer"
+                  className="px-4 py-2 text-xs font-semibold rounded-lg bg-violet-400 text-slate-950 hover:bg-violet-300 disabled:opacity-40 whitespace-nowrap cursor-pointer"
                 >
                   Crear y enlazar
                 </button>
@@ -597,7 +611,7 @@ export function CharacterEditorView({
                 type="text"
                 value={character.name}
                 onChange={(e) => onUpdateCharacter({ name: e.target.value })}
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
+                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
               />
             </div>
 
@@ -609,7 +623,7 @@ export function CharacterEditorView({
                 type="text"
                 value={character.tagline}
                 onChange={(e) => onUpdateCharacter({ tagline: e.target.value })}
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
+                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
               />
             </div>
           </div>
@@ -623,7 +637,7 @@ export function CharacterEditorView({
               value={character.avatar}
               onChange={(e) => onUpdateCharacter({ avatar: e.target.value })}
               placeholder="https://... o deja vacío para usar iniciales"
-              className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
+              className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-violet-400"
             />
           </div>
 
@@ -638,7 +652,7 @@ export function CharacterEditorView({
                   onUpdateCharacter({ description: e.target.value })
                 }
                 rows={4}
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
+                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
               />
             </div>
 
@@ -652,7 +666,7 @@ export function CharacterEditorView({
                   onUpdateCharacter({ personality: e.target.value })
                 }
                 rows={4}
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
+                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
               />
             </div>
           </div>
@@ -665,8 +679,44 @@ export function CharacterEditorView({
               value={character.scenario}
               onChange={(e) => onUpdateCharacter({ scenario: e.target.value })}
               rows={2}
-              className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
+              className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
             />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-300 mb-1.5">
+              Diálogos de ejemplo (opcional)
+            </label>
+            <textarea
+              value={character.exampleDialogs ?? character.exampleDialogue ?? ''}
+              onChange={(e) =>
+                onUpdateCharacter({ exampleDialogs: e.target.value })
+              }
+              rows={5}
+              placeholder={'3 a 5 intercambios que muestren cómo habla y reacciona.\nEjemplo:\n{{user}}: Llegaste tarde otra vez.\n{{char}}: *Deja el paraguas en el piso.* "Y vos me esperaste. Qué detalle."'}
+              className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-violet-400 font-mono-tabular"
+            />
+            <p className="mt-1.5 text-[11px] text-slate-400">
+              Se agrega al prompt después del escenario: el modelo copia el registro y el ritmo,
+              no el contenido. Usá 3 a 5 intercambios en formato {'{{user}}'}: ... / {'{{char}}'}: ...
+            </p>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-300 mb-1.5">
+              Nota del autor (opcional)
+            </label>
+            <textarea
+              value={character.authorNote ?? ''}
+              onChange={(e) => onUpdateCharacter({ authorNote: e.target.value })}
+              rows={4}
+              placeholder={'Instrucciones de esta sesión que el modelo debe recordar.\nEjemplo: Tono irónico y bajo, sin dramatismo. Están en una reconciliación y ella vino a decir algo importante. No cerrar la escena.'}
+              className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-violet-400"
+            />
+            <p className="mt-1.5 text-[11px] text-slate-400">
+              Va como último bloque del system prompt, marcado como prioritario: tono, giro de
+              trama o estado emocional que tiene que sostener toda la charla.
+            </p>
           </div>
 
           <div>
@@ -679,7 +729,7 @@ export function CharacterEditorView({
                 onUpdateCharacter({ firstMessage: e.target.value })
               }
               rows={3}
-              className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
+              className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
             />
           </div>
 
@@ -694,7 +744,7 @@ export function CharacterEditorView({
                   onUpdateCharacter({ exampleDialogue: e.target.value })
                 }
                 rows={3}
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
+                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
               />
             </div>
 
@@ -709,7 +759,7 @@ export function CharacterEditorView({
                 }
                 rows={3}
                 placeholder="Reglas adicionales de estilo o idioma..."
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
+                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-violet-400"
               />
             </div>
           </div>
@@ -728,7 +778,7 @@ export function CharacterEditorView({
               <button
                 type="button"
                 onClick={() => onTestCharacterVoice(character)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md border border-amber-500/40 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md border border-violet-400/40 bg-violet-400/15 text-violet-200 hover:bg-violet-400/25 cursor-pointer"
               >
                 <Volume2 className="w-3.5 h-3.5" />
                 <span>Probar voz en el chat</span>
@@ -746,7 +796,7 @@ export function CharacterEditorView({
                     onChange={(e) =>
                       onUpdateCharacter({ voiceWavFile: e.target.value })
                     }
-                    className="flex-1 rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
+                    className="flex-1 rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
                   >
                     <option value="">Sin archivo .wav (usar voz de respaldo)</option>
                     {wavVoices.map((v) => (
@@ -843,13 +893,15 @@ export function CharacterEditorView({
                   onChange={(e) =>
                     onUpdateCharacter({ voiceId: e.target.value })
                   }
-                  className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
+                  className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
                 >
                   {renderVoices.length > 0 && (
                     <optgroup label="Render · Chatterbox / Replicate (Clonadas)">
                       {renderVoices.map((v) => (
                         <option key={v.id} value={v.id}>
-                          {v.name} (Render)
+                          {v.aliases && v.aliases.length > 0
+                            ? `${v.id} — ${v.aliases.join(", ")}`
+                            : v.name}
                         </option>
                       ))}
                     </optgroup>
@@ -867,7 +919,15 @@ export function CharacterEditorView({
                       ))}
                     </optgroup>
                   )}
-                  <optgroup label="Voces integradas (Gemini / Render)">
+                  {character.voiceId &&
+                    !renderVoices.some((v) => v.id === character.voiceId) &&
+                    !elevenVoices.some((v) => v.voice_id === character.voiceId) &&
+                    !PRESET_VOICES.some((v) => v.id === character.voiceId) && (
+                      <option value={character.voiceId}>
+                        {character.voiceId} (actual)
+                      </option>
+                    )}
+                  <optgroup label="Voces Piper locales / Render">
                     {PRESET_VOICES.map((v) => (
                       <option key={v.id} value={v.id}>
                         {v.label}
@@ -882,7 +942,7 @@ export function CharacterEditorView({
                     onUpdateCharacter({ voiceId: e.target.value })
                   }
                   placeholder="O pega aquí un voice_id de ElevenLabs..."
-                  className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-1.5 text-xs font-mono-tabular text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
+                  className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-1.5 text-xs font-mono-tabular text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-violet-400"
                 />
               </div>
 
@@ -903,7 +963,7 @@ export function CharacterEditorView({
                     onChange={(e) =>
                       onUpdateCharacter({ voiceSpeed: Number(e.target.value) })
                     }
-                    className="w-full accent-amber-500 cursor-pointer"
+                    className="w-full accent-violet-400 cursor-pointer"
                   />
                 </div>
 
@@ -925,7 +985,7 @@ export function CharacterEditorView({
                         voiceExaggeration: Number(e.target.value),
                       })
                     }
-                    className="w-full accent-amber-500 cursor-pointer"
+                    className="w-full accent-violet-400 cursor-pointer"
                   />
                 </div>
 
@@ -947,7 +1007,7 @@ export function CharacterEditorView({
                         voiceCfgWeight: Number(e.target.value),
                       })
                     }
-                    className="w-full accent-amber-500 cursor-pointer"
+                    className="w-full accent-violet-400 cursor-pointer"
                   />
                 </div>
               </div>

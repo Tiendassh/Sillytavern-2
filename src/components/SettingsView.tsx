@@ -18,14 +18,16 @@ import {
 import type {
   AutodetectChatResponse,
   CharacterCard,
+  ChatMediaMode,
   ChatModelConfig,
   ImageGenConfig,
-  ImageGenSource,
   ModelValidationResult,
   MotorPresetCollection,
   SavedChatMotorPreset,
   SavedImageMotorPreset,
   SavedTtsMotorPreset,
+  MediaProviderStatus,
+  PromptProfilesFile,
   ServerConfigInfo,
   TtsConfig,
 } from '../types/tavern';
@@ -64,6 +66,10 @@ interface SettingsViewProps {
   onRestoreStarterCami: () => Promise<void>;
   autodetectingModel?: boolean;
   onAutodetectModel?: (overrideBaseUrl?: string) => Promise<AutodetectChatResponse>;
+  promptProfiles?: PromptProfilesFile | null;
+  onSelectPromptProfile?: (profileId: string) => void;
+  mediaStatus?: MediaProviderStatus | null;
+  onRefreshMediaStatus?: () => void;
 }
 
 export function SettingsView({
@@ -84,7 +90,15 @@ export function SettingsView({
   onRestoreStarterCami,
   autodetectingModel = false,
   onAutodetectModel,
+  promptProfiles = null,
+  onSelectPromptProfile,
+  mediaStatus = null,
+  onRefreshMediaStatus,
 }: SettingsViewProps) {
+  // Flag único del backend: si es false, las acciones de medios no se muestran
+  // (se reactivan solas cuando /api/media/status vuelve a decir available=true).
+  const mediaAvailable = mediaStatus?.available === true;
+  const canGenerateVideo = mediaStatus?.canGenerateVideo === true;
   const fileRef = useRef<HTMLInputElement | null>(null);
   const [jsonDraft, setJsonDraft] = useState('');
   const [bundleMsg, setBundleMsg] = useState<{ ok: boolean; text: string } | null>(
@@ -115,19 +129,10 @@ export function SettingsView({
     ok: boolean;
     message: string;
   } | null>(null);
-  const [testingImage, setTestingImage] = useState(false);
-  const [imageTestResult, setImageTestResult] = useState<{
-    ok: boolean;
-    message: string;
-    models?: string[];
-  } | null>(null);
   const [newChatPresetLabel, setNewChatPresetLabel] = useState('');
   const [newImagePresetLabel, setNewImagePresetLabel] = useState('');
   const [newTtsPresetLabel, setNewTtsPresetLabel] = useState('');
 
-  const [detectingTts, setDetectingTts] = useState(false);
-  const [detectedTtsUrls, setDetectedTtsUrls] = useState<string[]>([]);
-  const [ttsDetectMsg, setTtsDetectMsg] = useState<string | null>(null);
 
   const [elevenVoices, setElevenVoices] = useState<
     Array<{ voice_id: string; name: string; category: string }>
@@ -186,35 +191,6 @@ export function SettingsView({
       })
       .catch(() => {});
   }, [ttsConfig.engineMode, ttsConfig.endpointUrl]);
-
-  const handleDetectChatterbox = async () => {
-    setDetectingTts(true);
-    setTtsDetectMsg(null);
-    try {
-      const res = await apiFetch('/api/tts/detect');
-      const data = (await res.json()) as {
-        configured?: string;
-        found?: Array<{ url: string; status: number }>;
-      };
-      const urls = (data.found || []).map((f) => f.url);
-      setDetectedTtsUrls(urls);
-      if (urls.length > 0) {
-        onChangeTtsConfig({
-          engineMode: 'chatterbox',
-          endpointUrl: urls[0],
-        });
-        setTtsDetectMsg(`Chatterbox detectado y seleccionado: ${urls[0]}`);
-      } else {
-        setTtsDetectMsg(
-          'No se detectó ningún Chatterbox local en los puertos 8004/8005/8001/5000/7860. Si está en Render o en otro puerto, escribe la URL manualmente.'
-        );
-      }
-    } catch {
-      setTtsDetectMsg('No se pudo consultar los puertos locales de Chatterbox.');
-    } finally {
-      setDetectingTts(false);
-    }
-  };
 
   const handleValidateOllamaModel = async (
     overrideBaseUrl?: string,
@@ -321,15 +297,6 @@ export function SettingsView({
     }
   };
 
-  const handleUseGeminiIntegrado = () => {
-    onChangeChatConfig({
-      provider: 'gemini',
-      geminiModel: chatConfig.geminiModel || 'gemini-4-hydrogen',
-    });
-    setModelDetectError(null);
-    setChatTestResult(null);
-  };
-
   const handleUseLocalOllama = () => {
     const localUrl = 'http://127.0.0.1:11434';
     const currentLooksRemote =
@@ -384,22 +351,20 @@ export function SettingsView({
     }
   };
 
-  const usingGemini = chatConfig.provider === 'gemini';
-  const usingOpenRouter = !usingGemini && isOpenRouterEndpoint(chatConfig.customBaseUrl);
+  const usingOpenRouter = isOpenRouterEndpoint(chatConfig.customBaseUrl);
 
   const handleTestChatConnection = async () => {
     setTestingChat(true);
     setChatTestResult(null);
     try {
       const customBaseUrl = normalizeChatBaseUrl(chatConfig.customBaseUrl);
-      const modelName = usingGemini
-        ? chatConfig.geminiModel || 'gemini-4-hydrogen'
-        : chatConfig.customModel.trim() ||
-          (isOpenRouterEndpoint(customBaseUrl)
-            ? DEFAULT_OPENROUTER_MODEL
-            : serverInfo?.envCustomChatModel || 'qwen-uncensored');
+      const modelName =
+        chatConfig.customModel.trim() ||
+        (isOpenRouterEndpoint(customBaseUrl)
+          ? DEFAULT_OPENROUTER_MODEL
+          : serverInfo?.envCustomChatModel || 'qwen-uncensored');
 
-      if (!usingGemini && !isOpenRouterEndpoint(customBaseUrl)) {
+      if (!isOpenRouterEndpoint(customBaseUrl)) {
         void handleValidateOllamaModel(customBaseUrl, modelName);
       }
 
@@ -407,7 +372,7 @@ export function SettingsView({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          provider: chatConfig.provider,
+          provider: 'custom',
           model: modelName,
           customBaseUrl,
           allowFallback: false,
@@ -460,58 +425,6 @@ export function SettingsView({
     }
   };
 
-  const handleTestAutomatic1111 = async () => {
-    setTestingImage(true);
-    setImageTestResult(null);
-    try {
-      const targetUrl =
-        imageConfig.endpointUrl.trim() || serverInfo?.defaultImageEndpointUrl || '';
-      const res = await apiFetch('/api/photos/test', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ endpointUrl: targetUrl }),
-      });
-      const rawTestText = await res.text();
-      let data: {
-        ok?: boolean;
-        modelsCount?: number;
-        models?: string[];
-        error?: string;
-      } = {};
-      if (rawTestText) {
-        try {
-          data = JSON.parse(rawTestText) as typeof data;
-        } catch {
-          throw new Error(
-            `Automatic1111 devolvió respuesta no JSON (HTTP ${res.status}). Verifica que el túnel de Colab siga encendido.`
-          );
-        }
-      }
-      if (!res.ok || !data.ok) {
-        throw new Error(data.error || `HTTP ${res.status}`);
-      }
-      const list = Array.isArray(data.models) ? data.models : [];
-      setImageTestResult({
-        ok: true,
-        message:
-          list.length > 0
-            ? `Automatic1111 conectado (200 OK). Modelos SD detectados: ${list.length}.`
-            : 'Automatic1111 respondió 200 OK en /sdapi/v1/sd-models.',
-        models: list,
-      });
-    } catch (err) {
-      setImageTestResult({
-        ok: false,
-        message:
-          err instanceof Error
-            ? err.message
-            : 'No se pudo conectar a Automatic1111.',
-      });
-    } finally {
-      setTestingImage(false);
-    }
-  };
-
   const matchedTtsPreset = motorPresets.ttsPresets.find(
     (p) =>
       p.engineMode === ttsConfig.engineMode &&
@@ -520,15 +433,36 @@ export function SettingsView({
   );
 
   const matchedChatPreset = motorPresets.chatPresets.find((p) => {
-    if (p.provider !== chatConfig.provider) return false;
-    if (p.provider === 'gemini') {
-      return (p.geminiModel || 'gemini-4-hydrogen') === (chatConfig.geminiModel || 'gemini-4-hydrogen');
-    }
+    if (p.provider !== 'custom') return false;
     return (
       normalizeChatBaseUrl(p.customBaseUrl || '') === normalizeChatBaseUrl(chatConfig.customBaseUrl || '') &&
       (p.customModel || '').trim() === (chatConfig.customModel || '').trim()
     );
   });
+
+  // El selector se limita a lo que puede funcionar en esta VPS: Ollama local
+  // y OpenRouter. Se ocultan tuneles muertos y duplicados.
+  const isSelectableChatPreset = (p: SavedChatMotorPreset): boolean => {
+    const host = (p.customBaseUrl || '').toLowerCase();
+    if (host.includes('trycloudflare.com') || host.includes('ngrok')) return false;
+    if (host.includes('127.0.0.1:11434') || host.includes('localhost:11434')) return true;
+    return host.includes('openrouter.ai');
+  };
+  const selectableChatPresets = motorPresets.chatPresets.filter(
+    isSelectableChatPreset
+  );
+
+  // Se ocultan presets con tuneles muertos, igual que en el selector de chat.
+  const isSelectableImagePreset = (p: SavedImageMotorPreset): boolean => {
+    // Fuera los presets del proveedor legacy (Automatic1111 / AnimateDiff por túnel).
+    if (p.source === 'automatic1111') return false;
+    const host = (p.endpointUrl || '').toLowerCase();
+    if (host.includes('trycloudflare.com') || host.includes('ngrok')) return false;
+    return true;
+  };
+  const selectableImagePresets = motorPresets.imagePresets.filter(
+    isSelectableImagePreset
+  );
 
   const matchedImagePreset = motorPresets.imagePresets.find(
     (p) =>
@@ -559,14 +493,11 @@ export function SettingsView({
     if (!onChangeMotorPresets) return;
     const label =
       newChatPresetLabel.trim() ||
-      (chatConfig.provider === 'gemini'
-        ? `Gemini · ${chatConfig.geminiModel}`
-        : `${chatConfig.customModel || 'Ollama'} (${normalizeChatBaseUrl(chatConfig.customBaseUrl)})`);
+      `${chatConfig.customModel || 'Ollama'} (${normalizeChatBaseUrl(chatConfig.customBaseUrl)})`;
     const created: SavedChatMotorPreset = {
       id: `chat-custom-${Date.now().toString(36)}`,
       label,
-      provider: chatConfig.provider,
-      geminiModel: chatConfig.geminiModel,
+      provider: 'custom',
       customBaseUrl: normalizeChatBaseUrl(chatConfig.customBaseUrl),
       customModel: chatConfig.customModel.trim(),
       openrouterPreset: chatConfig.openrouterPreset,
@@ -583,9 +514,7 @@ export function SettingsView({
     const cleanUrl = imageConfig.endpointUrl.trim().replace(/\/+$/, '');
     const label =
       newImagePresetLabel.trim() ||
-      (imageConfig.source === 'gemini'
-        ? 'Gemini Imagen'
-        : `Automatic1111 (${cleanUrl || 'sin URL'})`);
+      `Retrato ${imageConfig.width}×${imageConfig.height}`;
     const created: SavedImageMotorPreset = {
       id: `img-custom-${Date.now().toString(36)}`,
       label,
@@ -674,36 +603,32 @@ export function SettingsView({
   };
 
   return (
-    <div className="h-full overflow-y-auto px-6 py-8 bg-[#0d1117]">
-      <div className="max-w-4xl mx-auto space-y-8">
+    <div className="h-full overflow-y-auto px-3 sm:px-6 py-4 sm:py-8 bg-[#0d1117]">
+      <div className="max-w-4xl mx-auto space-y-4 sm:space-y-6">
         <div>
-          <h1 className="font-display text-2xl font-semibold text-slate-100">
-            Motores (Llama / Stable Diffusion / Voz) y Backup
+          <h1 className="font-display text-xl sm:text-2xl font-semibold text-slate-100">
+            Motores (texto / imagen / voz) y Backup
           </h1>
-          <p className="mt-1.5 text-sm text-slate-400 max-w-2xl">
-            Elegí tus modelos locales o de Colab para texto (Llama / Ollama), imágenes (Stable Diffusion / Automatic1111) y voz (Chatterbox / ElevenLabs), o guardá una copia JSON abajo.
+          <p className="mt-1 text-sm text-slate-400">
+            Texto, imagen y voz. Guardá o restaurá una copia abajo.
           </p>
         </div>
 
-        {/* Chat Model Configuration (Gemini Integrado, Ollama / Google Colab u OpenRouter) */}
-        <section className="rounded-xl border border-slate-800 bg-[#131922] p-6 space-y-5">
+        {/* Chat Model Configuration (Ollama local, Colab u OpenRouter) */}
+        <section className="rounded-xl border border-slate-800 bg-[#131922] p-4 sm:p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
-              <Cpu className="w-4 h-4 text-amber-400" />
+              <Cpu className="w-4 h-4 text-violet-300" />
               <span>
-                {usingGemini
-                  ? 'Modelo de Chat · Gemini Integrado'
-                  : usingOpenRouter
-                    ? 'Modelo de Chat · OpenRouter'
-                    : 'Modelo de Chat · Ollama / Google Colab'}
+                {usingOpenRouter
+                  ? 'Modelo de Chat · OpenRouter'
+                  : 'Modelo de Chat · Ollama / Local / Colab'}
               </span>
             </div>
             <span className="text-xs font-mono-tabular text-emerald-300">
-              {usingGemini
-                ? chatConfig.geminiModel
-                : usingOpenRouter
-                  ? OPENROUTER_API_BASE_URL
-                  : normalizeChatBaseUrl(chatConfig.customBaseUrl)}
+              {usingOpenRouter
+                ? OPENROUTER_API_BASE_URL
+                : normalizeChatBaseUrl(chatConfig.customBaseUrl)}
             </span>
           </div>
 
@@ -720,8 +645,7 @@ export function SettingsView({
                   );
                   if (!found) return;
                   onChangeChatConfig({
-                    provider: found.provider,
-                    ...(found.geminiModel ? { geminiModel: found.geminiModel } : {}),
+                    provider: 'custom',
                     ...(found.customBaseUrl !== undefined
                       ? { customBaseUrl: found.customBaseUrl }
                       : {}),
@@ -735,10 +659,10 @@ export function SettingsView({
                   setModelDetectError(null);
                   setChatTestResult(null);
                 }}
-                className="flex-1 min-w-[220px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500"
+                className="flex-1 min-w-[180px] min-h-[44px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
               >
                 <option value="">Personalizado / Manual</option>
-                {motorPresets.chatPresets.map((p) => (
+                {selectableChatPresets.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.label}
                   </option>
@@ -769,12 +693,12 @@ export function SettingsView({
                   value={newChatPresetLabel}
                   onChange={(e) => setNewChatPresetLabel(e.target.value)}
                   placeholder="Nombre para guardar enlace/modelo actual (ej. Colab LLaMA 3.2)..."
-                  className="flex-1 min-w-[200px] rounded-lg bg-[#0d1117] border border-slate-800 px-2.5 py-1.5 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
+                  className="flex-1 min-w-[200px] rounded-lg bg-[#0d1117] border border-slate-800 px-2.5 py-1.5 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-violet-400"
                 />
                 <button
                   type="button"
                   onClick={handleSaveChatPreset}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-violet-400/40 bg-violet-400/10 text-violet-200 hover:bg-violet-400/20 cursor-pointer"
                 >
                   <BookmarkPlus className="w-3.5 h-3.5" />
                   <span>Guardar en selector</span>
@@ -790,7 +714,7 @@ export function SettingsView({
                   type="button"
                   onClick={() => void handleRunAutodetect()}
                   disabled={autodetectingModel || detectingModels || validatingModel}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-md bg-amber-500 text-slate-950 hover:bg-amber-400 disabled:opacity-50 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-md bg-violet-400 text-slate-950 hover:bg-violet-300 disabled:opacity-50 cursor-pointer"
                 >
                   {autodetectingModel ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -806,8 +730,8 @@ export function SettingsView({
                 type="button"
                 onClick={handleUseLocalOllama}
                 className={`px-3 py-1.5 text-xs font-semibold rounded-md border cursor-pointer ${
-                  !usingGemini && !usingOpenRouter
-                    ? 'bg-amber-500 text-slate-950 border-amber-400'
+                  !usingOpenRouter
+                    ? 'bg-violet-400 text-slate-950 border-violet-300'
                     : 'bg-slate-800/80 border-slate-700 text-slate-200 hover:border-slate-500'
                 }`}
               >
@@ -818,22 +742,11 @@ export function SettingsView({
                 onClick={handleUseOpenRouterGemma}
                 className={`px-3 py-1.5 text-xs font-semibold rounded-md border cursor-pointer ${
                   usingOpenRouter
-                    ? 'bg-amber-500 text-slate-950 border-amber-400'
-                    : 'bg-amber-500/10 border-amber-500/40 text-amber-300 hover:bg-amber-500/20'
+                    ? 'bg-violet-400 text-slate-950 border-violet-300'
+                    : 'bg-violet-400/10 border-violet-400/40 text-violet-200 hover:bg-violet-400/20'
                 }`}
               >
                 Usar OpenRouter ({DEFAULT_OPENROUTER_MODEL})
-              </button>
-              <button
-                type="button"
-                onClick={handleUseGeminiIntegrado}
-                className={`px-3 py-1.5 text-xs font-semibold rounded-md border cursor-pointer ${
-                  usingGemini
-                    ? 'bg-emerald-500 text-slate-950 border-emerald-400'
-                    : 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/25'
-                }`}
-              >
-                Usar Gemini Integrado
               </button>
               <button
                 type="button"
@@ -851,7 +764,7 @@ export function SettingsView({
                   type="button"
                   onClick={() => void handleValidateOllamaModel()}
                   disabled={validatingModel || detectingModels || autodetectingModel}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border border-amber-500/50 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20 disabled:opacity-50 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border border-violet-400/50 bg-violet-400/10 text-violet-200 hover:bg-violet-400/20 disabled:opacity-50 cursor-pointer"
                 >
                   {validatingModel && <Loader2 className="w-3 h-3 animate-spin" />}
                   <span>Validar modelo (/api/tags)</span>
@@ -867,7 +780,7 @@ export function SettingsView({
                     ? modelValidation.alertSeverity === 'ok'
                       ? 'border-emerald-700/60 bg-emerald-950/30 text-emerald-200'
                       : modelValidation.alertSeverity === 'warning'
-                        ? 'border-amber-700/70 bg-amber-950/35 text-amber-200'
+                        ? 'border-violet-700/70 bg-violet-950/35 text-violet-200'
                         : 'border-red-800/80 bg-red-950/45 text-red-200'
                     : 'border-red-800/80 bg-red-950/45 text-red-200'
                 }`}
@@ -893,7 +806,7 @@ export function SettingsView({
                             onChangeChatConfig({ provider: 'custom', customModel: m });
                             void handleValidateOllamaModel(chatConfig.customBaseUrl, m);
                           }}
-                          className="px-2 py-0.5 text-[11px] font-mono-tabular rounded bg-amber-500 text-slate-950 font-semibold hover:bg-amber-400 cursor-pointer"
+                          className="px-2 py-0.5 text-[11px] font-mono-tabular rounded bg-violet-400 text-slate-950 font-semibold hover:bg-violet-300 cursor-pointer"
                         >
                           Usar {m}
                         </button>
@@ -935,34 +848,21 @@ export function SettingsView({
                 {autodetectResult.working.length > 0 && (
                   <div className="flex flex-wrap gap-2">
                     {autodetectResult.working.map((w) => {
-                      const isGeminiProbe = w.provider === 'gemini' || w.providerLabel === 'Gemini' || w.baseUrl === 'gemini';
-                      const active = isGeminiProbe
-                        ? chatConfig.provider === 'gemini' && chatConfig.geminiModel === w.model
-                        : chatConfig.provider === 'custom' &&
-                          chatConfig.customModel === w.model &&
-                          normalizeChatBaseUrl(chatConfig.customBaseUrl) ===
-                            normalizeChatBaseUrl(w.baseUrl);
+                      const active =
+                        chatConfig.provider === 'custom' &&
+                        chatConfig.customModel === w.model &&
+                        normalizeChatBaseUrl(chatConfig.customBaseUrl) ===
+                          normalizeChatBaseUrl(w.baseUrl);
                       return (
                         <button
                           key={`${w.baseUrl}::${w.model}`}
                           type="button"
                           onClick={() => {
-                            if (isGeminiProbe) {
-                              onChangeChatConfig({
-                                provider: 'gemini',
-                                geminiModel:
-                                  w.model === 'gemini-3.1-flash-lite' ||
-                                  w.model === 'gemini-3.5-flash-lite'
-                                    ? w.model
-                                    : 'gemini-4-hydrogen',
-                              });
-                            } else {
-                              onChangeChatConfig({
-                                provider: 'custom',
-                                customBaseUrl: normalizeChatBaseUrl(w.baseUrl),
-                                customModel: w.model,
-                              });
-                            }
+                            onChangeChatConfig({
+                              provider: 'custom',
+                              customBaseUrl: normalizeChatBaseUrl(w.baseUrl),
+                              customModel: w.model,
+                            });
                           }}
                           className={`px-2.5 py-1 text-xs font-mono-tabular rounded border cursor-pointer ${
                             active
@@ -989,52 +889,13 @@ export function SettingsView({
               </div>
             )}
 
-            {usingGemini && (
-              <div className="space-y-3 rounded-lg border border-slate-800 bg-[#0d1117]/70 p-3.5">
-                <p
-                  className={`text-xs rounded-lg px-3 py-2 border ${
-                    serverInfo?.hasGeminiKey
-                      ? 'text-emerald-200 bg-emerald-950/30 border-emerald-700/60'
-                      : 'text-amber-300 bg-amber-950/30 border-amber-800/50'
-                  }`}
-                >
-                  {serverInfo?.hasGeminiKey
-                    ? 'Proveedor activo: Gemini Integrado. Podés cambiar a Ollama / Llama o Colab en cualquier momento usando el selector o los botones de arriba.'
-                    : 'Falta GEMINI_API_KEY en el servidor.'}
-                </p>
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                    Modelo de Gemini Integrado
-                  </label>
-                  <select
-                    value={chatConfig.geminiModel || 'gemini-4-hydrogen'}
-                    onChange={(e) =>
-                      onChangeChatConfig({
-                        provider: 'gemini',
-                        geminiModel:
-                          e.target.value === 'gemini-3.1-flash-lite' ||
-                          e.target.value === 'gemini-3.5-flash-lite'
-                            ? e.target.value
-                            : 'gemini-4-hydrogen',
-                      })
-                    }
-                    className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
-                  >
-                    <option value="gemini-4-hydrogen">gemini-4-hydrogen</option>
-                    <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite</option>
-                    <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite</option>
-                  </select>
-                </div>
-              </div>
-            )}
-
             <>
               {usingOpenRouter && (
                 <p
                   className={`text-xs rounded-lg px-3 py-2 border ${
                     serverInfo?.hasOpenRouterKey
                       ? 'text-emerald-200 bg-emerald-950/30 border-emerald-700/60'
-                      : 'text-amber-300 bg-amber-950/30 border-amber-800/50'
+                      : 'text-violet-200 bg-violet-950/30 border-violet-800/50'
                   }`}
                 >
                   {serverInfo?.hasOpenRouterKey ? (
@@ -1053,14 +914,14 @@ export function SettingsView({
 
               {!usingOpenRouter && (
                 <p className="text-xs text-slate-400">
-                  Pegá <span className="font-mono-tabular text-slate-300">http://127.0.0.1:11434</span> para Ollama local (en tu PC o VPS) o la URL de túnel Cloudflare de Kaggle/Colab (<span className="font-mono-tabular text-slate-300">https://...trycloudflare.com</span>). Nota: desde el preview web de AI Studio en la nube, <span className="font-mono-tabular text-slate-300">127.0.0.1:11434</span> no llega a tu máquina salvo que uses un túnel HTTPS o lo abras directo en tu VPS puerto 8010.
+                  Pegá <span className="font-mono-tabular text-slate-300">http://127.0.0.1:11434</span> para Ollama en esta VPS, o la URL de OpenRouter. Es el único motor de chat local con modelos instalados (llama3.2 / qwen2.5).
                 </p>
               )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                    {usingOpenRouter ? 'Endpoint OpenRouter' : 'Endpoint Ollama / Kaggle / Cloudflare'}
+                    {usingOpenRouter ? 'Endpoint OpenRouter' : 'Endpoint Ollama local'}
                   </label>
                   <input
                     type="url"
@@ -1071,8 +932,8 @@ export function SettingsView({
                         customBaseUrl: e.target.value,
                       })
                     }
-                    placeholder="http://127.0.0.1:11434 o https://....trycloudflare.com"
-                    className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
+                    placeholder="http://127.0.0.1:11434"
+                    className="w-full min-h-[44px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
                   />
                 </div>
 
@@ -1094,7 +955,7 @@ export function SettingsView({
                         ? DEFAULT_OPENROUTER_MODEL
                         : serverInfo?.envCustomChatModel || serverInfo?.defaultCustomModel || 'llama3.2:3b'
                     }
-                    className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
+                    className="w-full min-h-[44px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
                   />
                 </div>
               </div>
@@ -1111,7 +972,7 @@ export function SettingsView({
                       }}
                       className={`px-2 py-1 text-[11px] font-mono-tabular rounded border cursor-pointer ${
                         chatConfig.provider === 'custom' && chatConfig.customModel === mName
-                          ? 'bg-amber-500 text-slate-950 border-amber-400 font-semibold'
+                          ? 'bg-violet-400 text-slate-950 border-violet-300 font-semibold'
                           : 'bg-[#0d1117] text-slate-300 border-slate-700 hover:border-slate-500'
                       }`}
                     >
@@ -1135,7 +996,7 @@ export function SettingsView({
                       })
                     }
                     placeholder="roly-prosa-gema"
-                    className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
+                    className="w-full min-h-[44px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
                   />
                 </div>
               )}
@@ -1158,7 +1019,7 @@ export function SettingsView({
                         }}
                         className={`px-2.5 py-1 text-xs font-mono-tabular rounded border cursor-pointer ${
                           chatConfig.customModel === m
-                            ? 'bg-amber-500 text-slate-950 border-amber-400 font-semibold'
+                            ? 'bg-violet-400 text-slate-950 border-violet-300 font-semibold'
                             : 'bg-[#0d1117] text-slate-300 border-slate-700 hover:border-slate-500'
                         }`}
                       >
@@ -1170,7 +1031,7 @@ export function SettingsView({
               )}
 
               {modelDetectError && (
-                <p className="text-xs text-amber-300">{modelDetectError}</p>
+                <p className="text-xs text-violet-200">{modelDetectError}</p>
               )}
             </>
 
@@ -1186,10 +1047,10 @@ export function SettingsView({
                   value={chatConfig.contextDepth}
                   onChange={(e) =>
                     onChangeChatConfig({
-                      contextDepth: Math.min(60, Math.max(4, Number(e.target.value) || 20)),
+                      contextDepth: Math.min(60, Math.max(4, Number(e.target.value) || 12)),
                     })
                   }
-                  className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
+                  className="w-full min-h-[44px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
                 />
               </div>
 
@@ -1198,7 +1059,7 @@ export function SettingsView({
                   type="button"
                   onClick={() => void handleTestChatConnection()}
                   disabled={testingChat || validatingModel}
-                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-400 disabled:opacity-50 cursor-pointer"
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-violet-400 text-slate-950 hover:bg-violet-300 disabled:opacity-50 cursor-pointer"
                 >
                   {testingChat || validatingModel ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1208,11 +1069,9 @@ export function SettingsView({
                   <span>
                     {testingChat
                       ? 'Probando...'
-                      : usingGemini
-                        ? 'Probar conexión con Gemini'
-                        : usingOpenRouter
-                          ? 'Probar conexión con OpenRouter'
-                          : 'Validar /api/tags y Probar conexión'}
+                      : usingOpenRouter
+                        ? 'Probar conexión con OpenRouter'
+                        : 'Validar /api/tags y Probar conexión'}
                   </span>
                 </button>
               </div>
@@ -1243,13 +1102,13 @@ export function SettingsView({
                     customBaseUrl:
                       normalizeChatBaseUrl(chatConfig.customBaseUrl) ||
                       'http://127.0.0.1:11434',
-                    temperature: 0.85,
-                    maxTokens: 900,
+                    temperature: 0.75,
+                    maxTokens: 260,
                     globalSystemPrompt: CAMI_ROLEPLAY_SYSTEM_PROMPT,
                     postHistoryNote: CAMI_POST_HISTORY_NOTE,
                   })
                 }
-                className="px-2.5 py-1 text-xs font-medium rounded-md border border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 cursor-pointer"
+                className="px-2.5 py-1 text-xs font-medium rounded-md border border-violet-400/40 bg-violet-400/10 text-violet-200 hover:bg-violet-400/20 cursor-pointer"
               >
                 Aplicar System Prompt + Nota de Cami
               </button>
@@ -1260,7 +1119,7 @@ export function SettingsView({
                 onChangeChatConfig({ globalSystemPrompt: e.target.value })
               }
               rows={6}
-              className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
+              className="w-full min-h-[44px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
             />
 
             <div>
@@ -1274,28 +1133,29 @@ export function SettingsView({
                 }
                 rows={3}
                 placeholder={CAMI_POST_HISTORY_NOTE}
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
+                className="w-full min-h-[44px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
               />
             </div>
           </div>
 
           <div className="pt-3 border-t border-slate-800 flex flex-wrap gap-6 text-xs text-slate-300 font-mono-tabular">
             <div className="flex items-center gap-2">
-              <CheckCircle2
-                className={`w-3.5 h-3.5 ${
-                  serverInfo?.hasGeminiKey ? 'text-emerald-400' : 'text-slate-500'
+              <span
+                className={`status-dot ${
+                  serverInfo?.ollamaReachable
+                    ? 'status-dot--ok'
+                    : serverInfo?.hasOpenRouterKey
+                      ? 'status-dot--warn'
+                      : 'status-dot--down'
                 }`}
-              />
-              <span>GEMINI_API_KEY</span>
-            </div>
-            <div className="flex items-center gap-2">
-              <CheckCircle2
-                className={`w-3.5 h-3.5 ${
-                  serverInfo?.ollamaReachable ? 'text-emerald-400' : 'text-slate-500'
-                }`}
+                aria-hidden="true"
               />
               <span>
-                OLLAMA/KAGGLE: {serverInfo?.ollamaReachable ? 'CONECTADO' : 'SIN CONEXIÓN'}
+                OLLAMA: {serverInfo?.ollamaReachable
+                  ? 'CONECTADO'
+                  : serverInfo?.hasOpenRouterKey
+                    ? 'DEGRADADO (fallback OpenRouter)'
+                    : 'SIN CONEXIÓN'}
               </span>
             </div>
             {serverInfo?.envCustomChatModel && (
@@ -1334,11 +1194,11 @@ export function SettingsView({
                   serverInfo?.hasChatterboxUrl ? 'text-emerald-400' : 'text-slate-500'
                 }`}
               />
-              <span>CHATTERBOX_URL</span>
+              <span>URL de voz configurada</span>
             </div>
             {serverInfo?.activePort && (
               <div className="flex items-center gap-2">
-                <CheckCircle2 className="w-3.5 h-3.5 text-amber-400" />
+                <CheckCircle2 className="w-3.5 h-3.5 text-violet-300" />
                 <span>
                   PUERTO: {serverInfo.activePort} · {serverInfo.buildMode || 'production'} ·{' '}
                   {serverInfo.buildTag || 'broadcast-v2'}
@@ -1348,12 +1208,12 @@ export function SettingsView({
           </div>
         </section>
 
-        {/* Image Generation (Automatic1111 / Google Colab or Gemini) */}
-        <section className="rounded-xl border border-slate-800 bg-[#131922] p-6 space-y-5">
+        {/* Image Generation (Colab / Local) */}
+        <section className="rounded-xl border border-slate-800 bg-[#131922] p-4 sm:p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
-              <ImageIcon className="w-4 h-4 text-amber-400" />
-              <span>Generación de Imágenes · Automatic1111 (Colab) / Gemini</span>
+              <ImageIcon className="w-4 h-4 text-violet-300" />
+              <span>Generación de Imágenes · Local / Colab</span>
             </div>
             <button
               type="button"
@@ -1363,7 +1223,7 @@ export function SettingsView({
                   endpointUrl: imageConfig.endpointUrl,
                 })
               }
-              className="text-xs text-amber-400 hover:text-amber-300 cursor-pointer"
+              className="text-xs text-violet-300 hover:text-violet-200 cursor-pointer"
             >
               Restaurar preset realista (832×1216)
             </button>
@@ -1371,31 +1231,29 @@ export function SettingsView({
 
           <div className="rounded-lg border border-slate-800 bg-[#0d1117]/80 p-3 space-y-2.5">
             <label className="block text-xs font-medium text-slate-300">
-              Selector preguardado de Motor de Imagen (sin escribir enlace)
+              Ajustes guardados (tamaño, steps y estilo)
             </label>
             <div className="flex flex-wrap items-center gap-2">
               <select
+                disabled={!mediaAvailable}
                 value={matchedImagePreset?.id || ''}
                 onChange={(e) => {
-                  const found = motorPresets.imagePresets.find(
+                  const found = selectableImagePresets.find(
                     (p) => p.id === e.target.value
                   );
                   if (!found) return;
                   onChangeImageConfig({
-                    source: found.source,
-                    endpointUrl: found.endpointUrl,
                     ...(found.width ? { width: found.width } : {}),
                     ...(found.height ? { height: found.height } : {}),
                     ...(found.steps ? { steps: found.steps } : {}),
                     ...(found.cfgScale ? { cfgScale: found.cfgScale } : {}),
                     ...(found.samplerName ? { samplerName: found.samplerName } : {}),
                   });
-                  setImageTestResult(null);
                 }}
-                className="flex-1 min-w-[220px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500"
+                className="flex-1 min-w-[180px] min-h-[44px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
               >
                 <option value="">Personalizado / Manual</option>
-                {motorPresets.imagePresets.map((p) => (
+                {selectableImagePresets.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.label}
                   </option>
@@ -1425,13 +1283,14 @@ export function SettingsView({
                   type="text"
                   value={newImagePresetLabel}
                   onChange={(e) => setNewImagePresetLabel(e.target.value)}
-                  placeholder="Nombre para guardar enlace actual (ej. Colab RealVisXL)..."
-                  className="flex-1 min-w-[200px] rounded-lg bg-[#0d1117] border border-slate-800 px-2.5 py-1.5 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
+                  placeholder="Nombre para guardar los ajustes actuales (ej. Retrato 832×1216)..."
+                  className="flex-1 min-w-[200px] rounded-lg bg-[#0d1117] border border-slate-800 px-2.5 py-1.5 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-violet-400"
                 />
                 <button
                   type="button"
+                  disabled={!mediaAvailable}
                   onClick={handleSaveImagePreset}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 cursor-pointer"
+                  className="min-h-[44px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-violet-400/40 bg-violet-400/10 text-violet-200 hover:bg-violet-400/20 disabled:opacity-40 cursor-pointer"
                 >
                   <BookmarkPlus className="w-3.5 h-3.5" />
                   <span>Guardar en selector</span>
@@ -1440,81 +1299,9 @@ export function SettingsView({
             )}
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                Fuente de generación
-              </label>
-              <select
-                value={imageConfig.source}
-                onChange={(e) =>
-                  onChangeImageConfig({
-                    source: e.target.value as ImageGenSource,
-                  })
-                }
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
-              >
-                <option value="auto">Automático (Automatic1111 si hay URL, sino Gemini)</option>
-                <option value="automatic1111">Automatic1111 (Colab / Local /sdapi)</option>
-                <option value="gemini">Gemini Imagen integrado</option>
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                URL de Automatic1111 (Notebook Colab / Local)
-              </label>
-              <input
-                type="url"
-                value={imageConfig.endpointUrl}
-                onChange={(e) =>
-                  onChangeImageConfig({ endpointUrl: e.target.value })
-                }
-                placeholder="https://....trycloudflare.com o http://127.0.0.1:7860"
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
-              />
-            </div>
+          <div className="rounded-lg border border-slate-800 bg-[#0d1117]/80 p-3 text-xs text-slate-400">
+            Imagen por GPU Colab o SD-Turbo local (sin costo).
           </div>
-
-          <div className="flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              disabled={testingImage}
-              onClick={() => void handleTestAutomatic1111()}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-400 disabled:opacity-50 cursor-pointer"
-            >
-              {testingImage ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Play className="w-3.5 h-3.5" />
-              )}
-              <span>
-                {testingImage
-                  ? 'Probando Automatic1111...'
-                  : 'Probar Automatic1111 (/sdapi/v1/sd-models)'}
-              </span>
-            </button>
-            <span className="text-xs text-slate-400">
-              Primera imagen ~2 min (carga modelo en VRAM); luego 20-30 s. La URL de Colab cambia en cada sesión y no tiene auth (no la publiques).
-            </span>
-          </div>
-
-          {imageTestResult && (
-            <div
-              className={`rounded-lg border px-4 py-3 text-xs space-y-1.5 ${
-                imageTestResult.ok
-                  ? 'border-emerald-700/60 bg-emerald-950/30 text-emerald-200'
-                  : 'border-red-800/70 bg-red-950/40 text-red-200'
-              }`}
-            >
-              <p>{imageTestResult.message}</p>
-              {imageTestResult.models && imageTestResult.models.length > 0 && (
-                <p className="font-mono-tabular text-[11px] text-emerald-300/90 break-words">
-                  Checkpoints: {imageTestResult.models.join(' · ')}
-                </p>
-              )}
-            </div>
-          )}
 
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
             <div>
@@ -1530,7 +1317,7 @@ export function SettingsView({
                 onChange={(e) =>
                   onChangeImageConfig({ width: Number(e.target.value) || 832 })
                 }
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-2.5 py-1.5 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
+                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-2.5 py-1.5 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
               />
             </div>
             <div>
@@ -1546,7 +1333,7 @@ export function SettingsView({
                 onChange={(e) =>
                   onChangeImageConfig({ height: Number(e.target.value) || 1216 })
                 }
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-2.5 py-1.5 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
+                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-2.5 py-1.5 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
               />
             </div>
             <div>
@@ -1561,7 +1348,7 @@ export function SettingsView({
                 onChange={(e) =>
                   onChangeImageConfig({ steps: Number(e.target.value) || 28 })
                 }
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-2.5 py-1.5 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
+                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-2.5 py-1.5 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
               />
             </div>
             <div>
@@ -1577,7 +1364,7 @@ export function SettingsView({
                 onChange={(e) =>
                   onChangeImageConfig({ cfgScale: Number(e.target.value) || 6 })
                 }
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-2.5 py-1.5 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
+                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-2.5 py-1.5 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
               />
             </div>
             <div className="col-span-2 sm:col-span-1">
@@ -1591,7 +1378,7 @@ export function SettingsView({
                   onChangeImageConfig({ samplerName: e.target.value })
                 }
                 placeholder="DPM++ 2M Karras"
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-2.5 py-1.5 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
+                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-2.5 py-1.5 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
               />
             </div>
           </div>
@@ -1607,7 +1394,7 @@ export function SettingsView({
                 onChange={(e) =>
                   onChangeImageConfig({ stylePrompt: e.target.value })
                 }
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
+                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
               />
             </div>
             <div>
@@ -1620,16 +1407,212 @@ export function SettingsView({
                 onChange={(e) =>
                   onChangeImageConfig({ negativePrompt: e.target.value })
                 }
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
+                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
               />
             </div>
           </div>
         </section>
-        {/* Chatterbox & Voice Setup */}
-        <section className="rounded-xl border border-slate-800 bg-[#131922] p-6 space-y-5">
+
+        {/* Perfil de rol (data/prompt-profiles.json) */}
+        <section className="rounded-xl border border-slate-800 bg-[#131922] p-4 sm:p-6 space-y-4">
           <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
-            <Volume2 className="w-4 h-4 text-amber-400" />
-            <span>Motor de Voz (Chatterbox .wav + Voz Integrada)</span>
+            <BookmarkPlus className="w-4 h-4 text-violet-300" />
+            <span>Perfil de rol</span>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-300 mb-1.5">
+              Perfil activo
+            </label>
+            <select
+              value={chatConfig.promptProfile || ''}
+              onChange={(e) => onSelectPromptProfile?.(e.target.value)}
+              className="w-full min-h-[44px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
+            >
+              <option value="">Sin perfil (usar el system prompt actual)</option>
+              {(promptProfiles?.profiles || []).map((profile) => (
+                <option key={profile.id} value={profile.id}>
+                  {profile.name} · nivel {profile.level}
+                </option>
+              ))}
+            </select>
+            <p className="mt-1.5 text-[11px] text-slate-400">
+              Al elegir un perfil se aplican su system prompt, su nota posterior al historial y su
+              estilo visual para foto y video. Después podés editar los textos a mano.
+            </p>
+            <label className="mt-3 flex items-start gap-2.5 rounded-lg border border-pink-200 bg-[#fdf2fa] px-3 py-2.5 text-xs text-[#5c4a64] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={chatConfig.adultMode === true}
+                onChange={(e) =>
+                  onChangeChatConfig({ adultMode: e.target.checked })
+                }
+                className="accent-pink-500 w-4 h-4 mt-0.5"
+              />
+              <span>
+                <strong className="text-[#be185d]">Modo adulto +18</strong>: inyecta una directiva explícita
+                para personajes adultos, sin moralizar ni romper personaje, y evita censura en los prompts de
+                imagen y video. Respeta los system prompts del personaje y del usuario.
+              </span>
+            </label>
+            {promptProfiles === null && (
+              <p className="mt-1.5 text-[11px] text-amber-300">
+                No pude leer los perfiles del servidor (¿falta data/prompt-profiles.json?).
+              </p>
+            )}
+          </div>
+
+          {(() => {
+            const selected = (promptProfiles?.profiles || []).find(
+              (profile) => profile.id === chatConfig.promptProfile
+            );
+            if (!selected) return null;
+            return (
+              <div className="rounded-lg border border-slate-800 bg-[#0d1117]/80 p-3 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-100">{selected.name}</span>
+                  <span className="text-[10px] uppercase tracking-wide text-violet-300">
+                    nivel {selected.level} · {selected.intensity}
+                  </span>
+                </div>
+                <p className="text-[11px] leading-relaxed text-slate-400">{selected.description}</p>
+                <p className="text-[11px] leading-relaxed text-slate-500 font-mono-tabular break-words">
+                  Estilo visual: {selected.mediaStyle}
+                </p>
+              </div>
+            );
+          })()}
+        </section>
+
+        {/* Estado de medios local / Colab */}
+        <section className="rounded-xl border border-slate-800 bg-[#131922] p-4 sm:p-6 space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+              <ImageIcon className="w-4 h-4 text-violet-300" />
+              <span>Medios · Local / Colab GPU</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => onRefreshMediaStatus?.()}
+              className="min-h-[44px] inline-flex items-center gap-1.5 px-3 rounded-lg border border-slate-700 bg-[#0d1117] text-xs text-slate-200 hover:border-violet-400/60 cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              Revisar
+            </button>
+          </div>
+
+          <div
+            className={`rounded-lg border p-3 text-xs space-y-1.5 ${
+              mediaAvailable
+                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
+                : 'border-amber-500/40 bg-amber-500/10 text-amber-200'
+            }`}
+          >
+            <div className="flex flex-wrap items-center gap-2 font-semibold">
+              <span>{mediaStatus == null ? 'Consultando…' : mediaAvailable ? 'Imagen lista' : 'Imagen no disponible'}</span>
+              <span className="opacity-70">·</span>
+              <span>{canGenerateVideo ? 'Video listo' : 'Video no disponible'}</span>
+            </div>
+            <p className="leading-relaxed break-words">
+              {mediaStatus?.reason || 'Tocá Revisar para consultar los motores.'}
+            </p>
+            {mediaStatus?.imageModel && (
+              <p className="text-[11px] opacity-80">
+                Imagen: {mediaStatus.imageModel} · Video: {mediaStatus.videoModel}
+              </p>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                Proveedor de medios
+              </label>
+              <select
+                value={chatConfig.mediaProvider === 'legacy' ? 'local' : (chatConfig.mediaProvider || 'local')}
+                onChange={(e) =>
+                  onChangeChatConfig({
+                    mediaProvider: e.target.value as 'local' | 'colab' | 'local-slideshow',
+                  })
+                }
+                className="w-full min-h-[44px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
+              >
+                <option value="local">Local / Colab GPU (recomendado)</option>
+                <option value="colab">Solo Colab GPU</option>
+                <option value="local-slideshow">Video slideshow local</option>
+              </select>
+            </div>
+            <div className="rounded-lg border border-slate-800 bg-[#0d1117]/80 p-3 text-xs text-slate-400 flex items-center">
+              Sin costo por imagen. Colab se usa si está activo; si no, cae a SD-Turbo local.
+            </div>
+          </div>
+        </section>
+
+        {/* Medios del chat: imagen y video */}
+        <section className="rounded-xl border border-slate-800 bg-[#131922] p-4 sm:p-6 space-y-4">
+          <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+            <Sparkles className="w-4 h-4 text-violet-300" />
+            <span>Medios en el chat · imagen y/o video</span>
+          </div>
+
+          {!mediaAvailable && (
+            <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+              Imagen no disponible: {mediaStatus?.reason || 'el motor no responde.'}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                Qué generar cuando la escena lo pida
+              </label>
+              <select
+                value={chatConfig.mediaMode || 'image'}
+                onChange={(e) =>
+                  onChangeChatConfig({
+                    mediaMode: e.target.value as ChatMediaMode,
+                  })
+                }
+                className="w-full min-h-[44px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
+              >
+                <option value="off">Sin medios automáticos</option>
+                <option value="image" disabled={!mediaAvailable}>Imagen automática</option>
+                <option value="video" disabled={!canGenerateVideo}>Solo video</option>
+                <option value="both" disabled={!mediaAvailable || !canGenerateVideo}>Imagen y video</option>
+              </select>
+              <p className="mt-1.5 text-[11px] text-slate-400">
+                Solo se habilitan las opciones disponibles ahora.
+              </p>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                Motor de medios (imagen / video)
+              </label>
+              <select
+                value={chatConfig.mediaProvider === 'legacy' ? 'local' : (chatConfig.mediaProvider || 'local')}
+                onChange={(e) =>
+                  onChangeChatConfig({
+                    mediaProvider: e.target.value as 'local' | 'colab' | 'local-slideshow',
+                  })
+                }
+                className="w-full min-h-[44px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
+              >
+                <option value="local">Local / Colab GPU</option>
+                <option value="colab">Solo Colab GPU</option>
+                <option value="local-slideshow">Slideshow local</option>
+              </select>
+              <p className="mt-1.5 text-[11px] text-slate-400">
+                Imagen: Colab o SD-Turbo local. Video: Colab si está activo.
+              </p>
+            </div>
+
+          </div>
+        </section>
+        {/* Motor de voz (Piper / XTTS local / Colab / Custom) */}
+        <section className="rounded-xl border border-slate-800 bg-[#131922] p-4 sm:p-6 space-y-4">
+          <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+            <Volume2 className="w-4 h-4 text-violet-300" />
+            <span>Motor de Voz · Piper / XTTS local / Colab / Custom</span>
           </div>
 
           <div className="rounded-lg border border-slate-800 bg-[#0d1117]/80 p-3 space-y-2.5">
@@ -1649,7 +1632,7 @@ export function SettingsView({
                     endpointUrl: found.endpointUrl,
                   });
                 }}
-                className="flex-1 min-w-[220px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500"
+                className="flex-1 min-w-[180px] min-h-[44px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
               >
                 <option value="">Personalizado / Manual</option>
                 {motorPresets.ttsPresets.map((p) => (
@@ -1682,13 +1665,13 @@ export function SettingsView({
                   type="text"
                   value={newTtsPresetLabel}
                   onChange={(e) => setNewTtsPresetLabel(e.target.value)}
-                  placeholder="Nombre para guardar enlace actual (ej. Chatterbox VPS)..."
-                  className="flex-1 min-w-[200px] rounded-lg bg-[#0d1117] border border-slate-800 px-2.5 py-1.5 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
+                  placeholder="Nombre para guardar el motor de voz actual..."
+                  className="flex-1 min-w-[200px] rounded-lg bg-[#0d1117] border border-slate-800 px-2.5 py-1.5 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-violet-400"
                 />
                 <button
                   type="button"
                   onClick={handleSaveTtsPreset}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-violet-400/40 bg-violet-400/10 text-violet-200 hover:bg-violet-400/20 cursor-pointer"
                 >
                   <BookmarkPlus className="w-3.5 h-3.5" />
                   <span>Guardar en selector</span>
@@ -1700,15 +1683,6 @@ export function SettingsView({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => void handleDetectChatterbox()}
-              disabled={detectingTts}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-50 cursor-pointer"
-            >
-              {detectingTts && <Loader2 className="w-3 h-3 animate-spin" />}
-              <span>Detectar Chatterbox en la VPS</span>
-            </button>
-            <button
-              type="button"
               onClick={() =>
                 onChangeTtsConfig({
                   engineMode: 'chatterbox',
@@ -1717,51 +1691,26 @@ export function SettingsView({
               }
               className="px-3 py-1.5 text-xs rounded-md border border-slate-700 bg-slate-800/70 text-slate-200 hover:border-slate-600 cursor-pointer"
             >
-              Usar local :8004
+              Usar Piper local :8004
             </button>
             <button
               type="button"
               onClick={() =>
                 onChangeTtsConfig({
                   engineMode: 'chatterbox',
-                  endpointUrl: 'https://tts-delivery.onrender.com',
+                  endpointUrl: 'https://tts-delivery.onrender.com/v1/audio/speech',
                 })
               }
               className={`px-3 py-1.5 text-xs font-medium rounded-md border cursor-pointer ${
                 ttsConfig.engineMode === 'chatterbox' &&
                 ttsConfig.endpointUrl.includes('tts-delivery.onrender.com')
-                  ? 'border-amber-400 bg-amber-500 text-slate-950 font-semibold'
+                  ? 'border-violet-300 bg-violet-400 text-slate-950 font-semibold'
                   : 'border-slate-700 bg-slate-800/70 text-slate-200 hover:border-slate-600'
               }`}
             >
-              Usar Render (tts-delivery.onrender.com)
+              Usar Render (tts-delivery.onrender.com/v1/audio/speech)
             </button>
           </div>
-
-          {detectedTtsUrls.length > 0 && (
-            <div className="flex flex-wrap gap-2">
-              {detectedTtsUrls.map((u) => (
-                <button
-                  key={u}
-                  type="button"
-                  onClick={() =>
-                    onChangeTtsConfig({ engineMode: 'chatterbox', endpointUrl: u })
-                  }
-                  className={`px-2.5 py-1 text-xs font-mono-tabular rounded border cursor-pointer ${
-                    ttsConfig.endpointUrl === u
-                      ? 'bg-amber-500 text-slate-950 border-amber-400 font-semibold'
-                      : 'bg-[#0d1117] text-slate-300 border-slate-700 hover:border-slate-500'
-                  }`}
-                >
-                  {u}
-                </button>
-              ))}
-            </div>
-          )}
-
-          {ttsDetectMsg && (
-            <p className="text-xs text-amber-300">{ttsDetectMsg}</p>
-          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
@@ -1775,21 +1724,16 @@ export function SettingsView({
                     engineMode: e.target.value as
                       | 'chatterbox'
                       | 'elevenlabs'
-                      | 'gemini'
                       | 'custom',
                   })
                 }
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
+                className="w-full min-h-[44px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
               >
                 <option value="chatterbox">
-                  Render / Chatterbox (tts-delivery.onrender.com)
+                  Voz local · Piper / XTTS (esta VPS, sin cuota)
                 </option>
-                <option value="elevenlabs">
-                  ElevenLabs directo (API Key local)
-                </option>
-                <option value="gemini">
-                  Voz integrada Gemini (sin servidor GPU)
-                </option>
+                <option value="elevenlabs">ElevenLabs (voz clonada)</option>
+                <option value="custom">Endpoint TTS custom</option>
               </select>
             </div>
 
@@ -1803,7 +1747,7 @@ export function SettingsView({
                     type="button"
                     onClick={() => void handleLoadElevenLabsVoices(true)}
                     disabled={loadingEleven}
-                    className="text-xs text-amber-400 hover:text-amber-300 disabled:opacity-50 cursor-pointer"
+                    className="text-xs text-violet-300 hover:text-violet-200 disabled:opacity-50 cursor-pointer"
                   >
                     {loadingEleven ? 'Cargando...' : 'Actualizar voces'}
                   </button>
@@ -1822,7 +1766,7 @@ export function SettingsView({
             ) : (
               <div>
                 <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                  URL de tu servidor Chatterbox / Render
+                  URL del servidor de voz
                 </label>
                 <input
                   type="text"
@@ -1832,9 +1776,9 @@ export function SettingsView({
                   }
                   placeholder={
                     serverInfo?.chatterboxUrlConfigured ||
-                    'https://tts-delivery.onrender.com (o http://127.0.0.1:8004)'
+                    'https://tts-delivery.onrender.com/v1/audio/speech (o http://127.0.0.1:8004)'
                   }
-                  className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
+                  className="w-full min-h-[44px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-violet-400"
                 />
               </div>
             )}
@@ -1855,7 +1799,7 @@ export function SettingsView({
                       | 'strip_asterisks',
                   })
                 }
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
+                className="w-full min-h-[44px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
               >
                 <option value="strip_asterisks">
                   Quitar *acciones* (leer narración y diálogo)
@@ -1874,10 +1818,10 @@ export function SettingsView({
                 onChange={(e) =>
                   onChangeTtsConfig({ defaultVoiceId: e.target.value })
                 }
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
+                className="w-full min-h-[44px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
               >
                 {renderVoices.length > 0 && (
-                  <optgroup label="Render · Chatterbox / Replicate (Clonadas)">
+                  <optgroup label="Render · voces clonadas">
                     {renderVoices.map((v) => (
                       <option key={v.id} value={v.id}>
                         {v.name} (Render)
@@ -1894,7 +1838,7 @@ export function SettingsView({
                     ))}
                   </optgroup>
                 )}
-                <optgroup label="Voces integradas (Gemini / Render)">
+                <optgroup label="Voces Piper locales">
                   {PRESET_VOICES.map((v) => (
                     <option key={v.id} value={v.id}>
                       {v.label}
@@ -1904,20 +1848,6 @@ export function SettingsView({
               </select>
             </div>
           </div>
-
-          <label className="flex items-center gap-2.5 text-xs text-slate-300 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={ttsConfig.fallbackToGemini}
-              onChange={(e) =>
-                onChangeTtsConfig({ fallbackToGemini: e.target.checked })
-              }
-              className="accent-amber-500 w-4 h-4"
-            />
-            <span>
-              Si Chatterbox no está encendido o falta CHATTERBOX_URL, usar automáticamente la voz integrada de Gemini como respaldo.
-            </span>
-          </label>
 
           {/* Live Voice Test */}
           <div className="pt-4 border-t border-slate-800 space-y-3">
@@ -1930,13 +1860,13 @@ export function SettingsView({
                 type="text"
                 value={testPhrase}
                 onChange={(e) => setTestPhrase(e.target.value)}
-                className="flex-1 rounded-lg bg-[#0d1117] border border-slate-700/80 px-3.5 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
+                className="flex-1 rounded-lg bg-[#0d1117] border border-slate-700/80 px-3.5 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
               />
               <button
                 type="button"
                 onClick={() => void handleRunTtsTest()}
                 disabled={testingTts || !testPhrase.trim()}
-                className="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-400 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-violet-400 text-slate-950 hover:bg-violet-300 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 {testingTts ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1969,17 +1899,17 @@ export function SettingsView({
         </section>
 
         {/* Single-File Unified Workspace */}
-        <section className="rounded-xl border border-slate-800 bg-[#131922] p-6 space-y-5">
+        <section className="rounded-xl border border-slate-800 bg-[#131922] p-4 sm:p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
-              <FileJson className="w-4 h-4 text-amber-400" />
+              <FileJson className="w-4 h-4 text-violet-300" />
               <span>Un solo archivo para rellenar y cargar todo</span>
             </div>
 
             <a
               href="/mundo-unificado.json"
               download="mundo-unificado.json"
-              className="text-xs text-amber-400 hover:text-amber-300"
+              className="text-xs text-violet-300 hover:text-violet-200"
             >
               Descargar plantilla limpia
             </a>
@@ -1989,7 +1919,7 @@ export function SettingsView({
             <button
               type="button"
               onClick={onExportUnifiedJson}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-400 cursor-pointer"
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-violet-400 text-slate-950 hover:bg-violet-300 cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
               <span>Descargar todo en 1 JSON</span>
@@ -2068,7 +1998,7 @@ export function SettingsView({
               <button
                 type="button"
                 onClick={() => setJsonDraft(unifiedJsonPreview)}
-                className="text-xs text-slate-400 hover:text-amber-300 cursor-pointer"
+                className="text-xs text-slate-400 hover:text-violet-200 cursor-pointer"
               >
                 Cargar JSON actual para editar
               </button>
@@ -2078,14 +2008,14 @@ export function SettingsView({
               onChange={(e) => setJsonDraft(e.target.value)}
               rows={6}
               placeholder='Pega aquí el contenido de mundo-unificado.json...'
-              className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs font-mono-tabular text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
+              className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs font-mono-tabular text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-violet-400"
             />
             <div className="flex justify-end">
               <button
                 type="button"
                 disabled={!jsonDraft.trim()}
                 onClick={handleApplyPastedJson}
-                className="px-4 py-2 text-xs font-semibold rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-400 disabled:opacity-40 cursor-pointer"
+                className="px-4 py-2 text-xs font-semibold rounded-lg bg-violet-400 text-slate-950 hover:bg-violet-300 disabled:opacity-40 cursor-pointer"
               >
                 Aplicar JSON pegado
               </button>

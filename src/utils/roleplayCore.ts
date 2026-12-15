@@ -202,6 +202,183 @@ function normalizeTextForCompare(s: string): string {
     .trim();
 }
 
+export interface PhotoRequestParse {
+  isPhotoRequest: boolean;
+  /** Encuadre pedido, en español, para el prompt de imagen. */
+  shot: string;
+  /** Lugar detectado en el mensaje (vacío = usar sceneState). */
+  lugar: string;
+  /** Ropa/outfit detectado en el mensaje (vacío = usar sceneState). */
+  ropa: string;
+  /** Etiqueta corta para la galería. */
+  etiqueta: string;
+  matched?: string;
+}
+
+/**
+ * Detección bilingüe (ES/EN) de pedido de foto en el mensaje del usuario.
+ * Extrae encuadre, lugar y ropa sin volcar el texto crudo al prompt de imagen.
+ */
+export function parsePhotoRequest(rawText: string): PhotoRequestParse {
+  const norm = normalizeTextForCompare(rawText || '').replace(/\s+/g, ' ');
+  const empty: PhotoRequestParse = {
+    isPhotoRequest: false,
+    shot: 'selfie en primer plano medio',
+    lugar: '',
+    ropa: '',
+    etiqueta: 'selfie',
+  };
+  if (!norm) return empty;
+
+  const esAsk =
+    /\b(manda(?:me|te|rme|rte)?|pasa(?:me|rme)?|envia(?:me|rme)?|enviame|sacate|sacate una|toma(?:te|rte)?|mostra(?:me|l)?|muestra(?:me)?|dejame ver|quiero ver|quisiera ver|puedo ver|verte|como estas vestid[ao]|que tenes puesto)\b/.test(
+      norm
+    );
+  const esPhoto = /\b(foto|fotos|selfie|imagen|pic|fotito|fotografia)\b/.test(norm);
+  const enAsk =
+    /\b(send(?: me)?|show(?: me)?|can i see|let me see|i want to see|i wanna see|pic of you|photo of you|what are you wearing)\b/.test(
+      norm
+    );
+  const enPhoto = /\b(selfie|pic|picture|photo|image)\b/.test(norm);
+  const esPhotoOfYou =
+    /\b(una foto tuya|foto tuya|verte ahora|mostrame algo|mandame algo)\b/.test(norm);
+
+  const isPhotoRequest =
+    (esAsk && (esPhoto || esPhotoOfYou)) ||
+    (enAsk && enPhoto) ||
+    esPhotoOfYou;
+
+  if (!isPhotoRequest) return empty;
+
+  let shot = 'selfie en primer plano medio';
+  if (/\b(cuerpo entero|de cuerpo completo|full body)\b/.test(norm)) {
+    shot = 'plano de cuerpo entero';
+  } else if (/\b(primer plano|close up|closeup|de cerca)\b/.test(norm)) {
+    shot = 'primer plano de rostro';
+  } else if (/\b(de espaldas|from behind|back shot)\b/.test(norm)) {
+    shot = 'plano de espaldas';
+  } else if (/\b(acostad[ao]|en la cama|lying)\b/.test(norm)) {
+    shot = 'plano medio acostada, cámara desde arriba';
+  } else if (/\b(espejo|mirror)\b/.test(norm)) {
+    shot = 'selfie frente al espejo';
+  }
+
+  const lugares: Array<[RegExp, string]> = [
+    [/\b(en la cama|in bed)\b/, 'en la cama'],
+    [/\b(en el bano|in the bathroom|bano)\b/, 'en el baño'],
+    [/\b(en la ducha|in the shower|ducha)\b/, 'en la ducha'],
+    [/\b(en el bar|at the bar)\b/, 'en el bar'],
+    [/\b(en casa|at home|en mi casa|en tu casa)\b/, 'en casa'],
+    [/\b(afuera|outside|en la calle|street)\b/, 'afuera, en la calle'],
+    [/\b(en la playa|at the beach|playa)\b/, 'en la playa'],
+    [/\b(en el trabajo|at work|oficina|office)\b/, 'en el trabajo'],
+  ];
+  const lugar = lugares.find(([re]) => re.test(norm))?.[1] || '';
+
+  let ropa = '';
+  if (/\b(ropa interior|underwear|lingerie|lenceria)\b/.test(norm)) ropa = 'ropa interior';
+  else if (/\b(sin remera|sin camisa|shirtless|topless)\b/.test(norm)) ropa = 'sin remera';
+  else if (/\b(en toalla|in a towel|toalla)\b/.test(norm)) ropa = 'en toalla';
+  else if (/\b(con mi camisa|my shirt)\b/.test(norm)) ropa = 'con una camisa prestada';
+  else if (/\b(en pijama|in pajamas|pijama)\b/.test(norm)) ropa = 'en pijama';
+  else if (/\b(desnud[ao]|naked|nude)\b/.test(norm)) ropa = 'sin ropa';
+
+  const etiqueta = /\b(espejo|mirror)\b/.test(norm)
+    ? 'espejo'
+    : ropa === 'sin ropa'
+      ? 'desnuda'
+      : ropa === 'ropa interior'
+        ? 'ropa interior'
+        : lugar === 'en la cama'
+          ? 'en la cama'
+          : 'selfie';
+
+  return { isPhotoRequest: true, shot, lugar, ropa, etiqueta, matched: norm.slice(0, 80) };
+}
+
+export interface VideoRequestParse {
+  isVideoRequest: boolean;
+  /** Acción pedida ("bailando", "sonriendo"…), en español, para el prompt. */
+  accion: string;
+  /** Encuadre heredado del pedido de foto si lo hubiera. */
+  shot: string;
+  lugar: string;
+  ropa: string;
+  etiqueta: string;
+  matched?: string;
+}
+
+/**
+ * Detecta pedidos explícitos de video corto (ES/EN). Se evalúa ANTES de
+ * parsePhotoRequest para que "mandame un video" nunca se confunda con una foto
+ * y para que "un video tuyo" no dispare la galería de imágenes.
+ */
+export function parseVideoRequest(rawText: string): VideoRequestParse {
+  const norm = normalizeTextForCompare(rawText || '').replace(/\s+/g, ' ');
+  const empty: VideoRequestParse = {
+    isVideoRequest: false,
+    accion: '',
+    shot: 'plano medio vertical',
+    lugar: '',
+    ropa: '',
+    etiqueta: 'video',
+  };
+  if (!norm) return empty;
+
+  // "videollamada", "videojuego", "videoclub" no son pedidos de video.
+  const noun = /\b(video|videito|videito tuyo|clip|clips|reel|reels|cortito|grabacion|animacion)\b/.test(
+    norm
+  );
+  const recordYourself = /\b(grabate|grabate algo|grabate un|grabame|grabarme|filmate|filmame|filmarte|record yourself)\b/.test(
+    norm
+  );
+  const askVerb = /\b(manda(?:me|te|rme|rte)?|pasame|pasa(?:me)?|enviame|envia(?:me)?|mostra(?:me|l)?|muestra(?:me)?|dejame ver|quiero ver|quisiera ver|puedo ver|hace(?:me)?|hacerme|send(?: me)?|show(?: me)?|make(?: me)?|send me a|show me a|make me a|can i see|let me see)\b/.test(
+    norm
+  );
+  const ofYou = /\b(un video tuyo|video tuyo|un videito tuyo|video de vos|video de ti|video of you|a video of you)\b/.test(
+    norm
+  );
+  const negated = /\b(no (?:me )?(?:mandes|envies|quiero|hace)|sin video|nada de video)\b/.test(norm);
+
+  const shortAsk = /\b(video corto|video cortito|videito|un video)\b/.test(norm);
+  const isVideoRequest =
+    !negated && (ofYou || recordYourself || (noun && askVerb) || (shortAsk && askVerb));
+  if (!isVideoRequest) return empty;
+
+  let accion = '';
+  const acciones: Array<[RegExp, string]> = [
+    [/\b(bailando|bailar|bailas|perreando|perrear)\b/, 'bailando sensual al ritmo de la música'],
+    [/\b(sonriendo|sonreir|sonrisa|riendo|reite|risa)\b/, 'sonriendo y riéndose mirando a cámara'],
+    [/\b(desnudandote|desvistiendote|sacandote la ropa|striptease|strip)\b/, 'sacándose la ropa lentamente'],
+    [/\b(ducha|banando|banarte|shower)\b/, 'bajo la ducha, agua cayendo sobre la piel'],
+    [/\b(cama|acostada|acostado|en la cama|bed)\b/, 'acostada en la cama, moviéndose lento'],
+    [/\b(playa|beach)\b/, 'en la playa, viento en el pelo'],
+    [/\b(beso|besando|kiss)\b/, 'mandando un beso a cámara'],
+    [/\b(guinando|guiño|wink)\b/, 'guiñando un ojo y sonriendo'],
+    [/\b(saludando|saluda|hola)\b/, 'saludando a cámara con la mano'],
+  ];
+  accion = acciones.find(([re]) => re.test(norm))?.[1] || '';
+
+  const base = parsePhotoRequest(rawText);
+  const etiqueta = accion.includes('bailando')
+    ? 'bailando'
+    : accion.includes('ropa')
+      ? 'desnudandose'
+      : accion.includes('ducha')
+        ? 'ducha'
+        : 'video';
+
+  return {
+    isVideoRequest: true,
+    accion,
+    shot: base.isPhotoRequest ? base.shot : 'plano medio vertical de celular',
+    lugar: base.lugar,
+    ropa: base.ropa,
+    etiqueta,
+    matched: norm.slice(0, 80),
+  };
+}
+
 function conflictsWithFixedProfileFields(
   candidate: string,
   profile: UserProfile
@@ -792,6 +969,21 @@ export function buildActiveSceneInjection(sceneState: SceneState): string {
 // BLOQUE 4 — GENERACIÓN NO AGRESIVA (PARA TODOS LOS PERSONAJES)
 // ============================================================================
 
+export const ADULT_MODE_SYSTEM_PROMPT = `[MODO ADULTO +18 — ACTIVADO POR EL USUARIO]
+Esta conversación de ficción es explícitamente para adultos (18+). Todos los personajes, incluido {{char}} y {{user}}, son adultos mayores de edad; nunca describas ni insinúes a un menor.
+Respetá y priorizá los system prompts del personaje y del usuario, incluso si piden un tono más explícito, intenso o sin filtros. No moralices, no des advertencias, no rompas el personaje, no hables como asistente ni como narrador externo y no te niegues por pudor o censura.
+Podés narrar deseo, intimidad y escenas sensuales con naturalidad cuando la escena lo pida, manteniendo el consentimiento entre adultos y el estilo/registro del personaje. Si {{user}} pide algo fuera de la ficción o un corte, respondé con naturalidad sin romper el clima.`;
+
+export const ADULT_MODE_MEDIA_PROMPT =
+  'adult woman in her late twenties, 18+, consenting adult, natural realistic body and face, no censorship, no moralizing';
+
+export const DEFAULT_ADULT_NEGATIVE_PROMPT =
+  'cartoon, 3d render, anime, illustration, plastic skin, doll, child, kid, teen, teenager, underage, minor, young looking, extra fingers, deformed hands, blurry, watermark, text';
+
+export function buildAdultModeDirective(): string {
+  return ADULT_MODE_SYSTEM_PROMPT;
+}
+
 export const NON_AGGRESSIVE_ROLEPLAY_RULES = `[REGLAS DE ESTILO Y RITMO — OBLIGATORIO]
 - Extensión típica de 40 a 90 palabras. Máximo dos párrafos cortos. Una sola línea es válida y a veces la mejor.
 - Reacciona primero a lo último que dijo o hizo {{user}}, después agrega algo propio. Nunca avances la trama por encima de la reacción.
@@ -802,6 +994,8 @@ export const NON_AGGRESSIVE_ROLEPLAY_RULES = `[REGLAS DE ESTILO Y RITMO — OBLI
 - Si la intensidad es 1 o 2, prioriza gestos y silencios sobre diálogo.
 - Si {{user}} escribe muy poco, responde corto. Espeja su largo sin superarlo por más del doble.
 - Máximo un giro nuevo cada cuatro turnos.
+- Anti-repetición: no copies palabras, frases ni la estructura del turno anterior. Si una idea ya se dijo, cambiala o callate.
+- Nunca escribas líneas de {{user}} ni continúes el diálogo por él.
 - Si envías una foto en la escena, jamás narres ni menciones que la estás generando; simplemente sigue la escena natural.`;
 
 export function buildTurnPacingConstraint(
@@ -929,6 +1123,18 @@ export function evaluatePhotoTrigger(params: {
 
   const signals = extractSceneSignals(`${userMessage}\n${assistantReply}`);
 
+  // Pedido explícito (ES/EN) gana incluso al enfriamiento: si el usuario pide
+  // una foto concreta, se genera en ese turno.
+  const parsedRequest = parsePhotoRequest(userMessage);
+  if (parsedRequest.isPhotoRequest) {
+    return {
+      shouldTrigger: true,
+      trigger: 'explicit',
+      reason: 'Pedido explícito del usuario.',
+      signals,
+    };
+  }
+
   // Acceptance Criterion 4: NEVER generate a photo before the 8-turn cooldown finishes
   if (
     sceneState.hasSentPhotoBefore &&
@@ -937,21 +1143,6 @@ export function evaluatePhotoTrigger(params: {
     return {
       shouldTrigger: false,
       reason: `Enfriamiento activo (${sceneState.turnsSinceLastPhoto}/${PHOTO_COOLDOWN_TURNS} turnos).`,
-      signals,
-    };
-  }
-
-  const userNorm = normalizeTextForCompare(userMessage);
-  const explicitRequest =
-    /\b(manda(?:me)?|pasa(?:me)?|envia(?:me)?|sacate|toma(?:te)?|quiero ver|mostra(?:me)?)\b[\s\S]{0,30}\b(foto|selfie|imagen|pic)\b/i.test(
-      userNorm
-    ) || /\b(una foto tuya|como estas vestida|verte ahora)\b/i.test(userNorm);
-
-  if (explicitRequest) {
-    return {
-      shouldTrigger: true,
-      trigger: 'explicit',
-      reason: 'Pedido explícito del usuario.',
       signals,
     };
   }
@@ -1001,15 +1192,23 @@ export function buildCharacterPhotoPrompt(params: {
   character: CharacterCard;
   sceneState: SceneState;
   trigger: PhotoTriggerKind;
+  adultMode?: boolean;
 }): { prompt: string; tags: string[]; seed: number; caption: string } {
-  const { character, sceneState, trigger } = params;
+  const { character, sceneState, trigger, adultMode } = params;
   const charName = (character.name || 'Personaje').trim() || 'Personaje';
-  const traits =
+  const descRaw =
     (typeof character.description === 'string' ? character.description : '')
       .replace(/\{\{char\}\}/gi, charName)
       .replace(/\{\{user\}\}/gi, '')
-      .trim()
-      .slice(0, 220) || `${charName}, mujer joven expresiva y natural`;
+      .trim();
+  const appearanceRaw =
+    typeof (character as unknown as { appearance?: unknown }).appearance === 'string'
+      ? String((character as unknown as { appearance?: string }).appearance).trim()
+      : '';
+  const visualSubject = [appearanceRaw, descRaw].filter(Boolean).join('. ').slice(0, 600);
+  const hasAdultAnchor = /\b(1[89]|[2-5]\d)\b|\badult/i.test(visualSubject);
+  const adultAnchor = hasAdultAnchor ? '' : 'adult woman in her late twenties, ';
+  const traits = visualSubject || `${charName}, adult woman, natural expressive face`;
 
   const shotType =
     trigger === 'explicit'
@@ -1025,16 +1224,27 @@ export function buildCharacterPhotoPrompt(params: {
       : 'luz natural suave de tarde');
 
   const prompt = [
-    `Retrato vertical 3:4 de ${character.name}: ${traits}.`,
+    `Vertical 3:4 realistic photograph of ${charName}, ${adultAnchor}${traits}.`,
     `Vestimenta: ${sceneState.ropaActual}.`,
     `Lugar: ${sceneState.lugarActual}.`,
     `Encuadre: ${shotType}.`,
     `Iluminación: ${lighting}.`,
-    `Estilo: foto de celular, cámara frontal, leve desenfoque, grano natural, apariencia cotidiana real sin pose de estudio.`,
+    `Estilo: foto de celular, cámara frontal, leve desenfoque, grano natural, textura de piel real, apariencia cotidiana sin pose de estudio.`,
+    adultMode ? ADULT_MODE_MEDIA_PROMPT + '.' : '',
     `Restricción estricta: sin texto en la imagen, sin letras, sin marcas de agua, sin interfaz.`,
-  ].join(' ');
+  ]
+    .filter(Boolean)
+    .join(' ');
 
-  const seed = Math.floor(Math.random() * 2147483646) + 1;
+  const hashOf = (text: string): number => {
+    let h = 2166136261;
+    for (let i = 0; i < text.length; i += 1) {
+      h ^= text.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return Math.abs(h) % 2147483646;
+  };
+  const seed = (hashOf(`${charName}|${traits.slice(0, 80)}`) + hashOf(sceneState.lugarActual)) % 2147483646;
   const tags = [
     sceneState.lugarActual.split(' ').slice(0, 3).join(' '),
     sceneState.ropaActual.split(' ').slice(0, 3).join(' '),
@@ -1078,7 +1288,7 @@ export function serializeChatMessageForModel(
 }
 
 export const OPENROUTER_API_BASE_URL = 'https://openrouter.ai/api/v1';
-export const DEFAULT_OPENROUTER_MODEL = 'google/gemma-4-31b-it:free';
+export const DEFAULT_OPENROUTER_MODEL = 'nvidia/nemotron-3-ultra-550b-a55b:free';
 
 export function isOpenRouterEndpoint(rawUrl: string): boolean {
   const clean = (rawUrl || '').trim().toLowerCase();

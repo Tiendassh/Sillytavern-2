@@ -114,7 +114,6 @@ export async function synthesizeSpeechAudio(params: {
     body: JSON.stringify({
       engineMode: ttsConfig.engineMode,
       endpointUrl: ttsConfig.endpointUrl,
-      fallbackToGemini: ttsConfig.fallbackToGemini,
       text: spokenText,
       voice: character.voiceId.trim() || ttsConfig.defaultVoiceId.trim() || 'camila-ar',
       voiceWavFile: character.voiceWavFile.trim(),
@@ -279,9 +278,27 @@ export function normalizeCharacterCard(
     exampleDialogue:
       typeof data.exampleDialogue === 'string'
         ? data.exampleDialogue
-        : typeof data.mes_example === 'string'
-          ? data.mes_example
-          : '',
+        : typeof data.exampleDialogs === 'string'
+          ? data.exampleDialogs
+          : typeof data.mes_example === 'string'
+            ? data.mes_example
+            : '',
+    exampleDialogs:
+      typeof data.exampleDialogs === 'string'
+        ? data.exampleDialogs
+        : typeof data.exampleDialogue === 'string'
+          ? data.exampleDialogue
+          : typeof data.mes_example === 'string'
+            ? data.mes_example
+            : '',
+    authorNote:
+      typeof data.authorNote === 'string'
+        ? data.authorNote
+        : typeof data.post_history_instructions === 'string'
+          ? data.post_history_instructions
+          : typeof data.creator_notes === 'string'
+            ? data.creator_notes
+            : '',
     systemPrompt:
       typeof data.systemPrompt === 'string'
         ? data.systemPrompt
@@ -413,7 +430,8 @@ export function exportCharacterCardV2(
         personality: character.personality,
         scenario: character.scenario,
         first_mes: character.firstMessage,
-        mes_example: character.exampleDialogue,
+        mes_example: character.exampleDialogs ?? character.exampleDialogue,
+        post_history_instructions: character.authorNote || '',
         system_prompt: character.systemPrompt,
         creator_notes: character.tagline,
         extensions: {

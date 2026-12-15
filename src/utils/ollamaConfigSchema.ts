@@ -185,7 +185,7 @@ export const PARAM_SPECS: ParamSpec[] = [
     min: 512,
     max: 32768,
     step: 256,
-    defaultValue: 3072,
+    defaultValue: 2048,
     isInt: true,
     tooltip:
       'Memoria total de contexto en tokens: subirlo recuerda más charla pero exige bastante más RAM.',
@@ -216,10 +216,10 @@ export const DEFAULT_MODEL_PARAMS: ModelParamBlock = {
   top_p: 0.9,
   top_k: 40,
   min_p: 0.05,
-  repeat_penalty: 1.12,
+  repeat_penalty: 1.15,
   repeat_last_n: 256,
   max_tokens: 220,
-  num_ctx: 3072,
+  num_ctx: 2048,
   seed: -1,
   stop_sequences: ['\\n{{user}}:', '\\nUsuario:'],
 };

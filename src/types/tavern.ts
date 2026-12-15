@@ -1,6 +1,6 @@
-export type ChatProvider = 'gemini' | 'custom';
+export type ChatProvider = 'custom';
 
-export type TtsEngineMode = 'chatterbox' | 'elevenlabs' | 'gemini' | 'custom';
+export type TtsEngineMode = 'chatterbox' | 'elevenlabs' | 'custom';
 
 export type TtsTextFilter = 'all' | 'dialogue_only' | 'strip_asterisks';
 
@@ -34,6 +34,10 @@ export interface CharacterCard {
   scenario: string;
   firstMessage: string;
   exampleDialogue: string;
+  /** Bloque de diálogos de ejemplo (formato {{user}}: / {{char}}:). */
+  exampleDialogs?: string;
+  /** Nota del autor: instrucciones de sesión que el modelo debe recordar. */
+  authorNote?: string;
   systemPrompt: string;
   worldId: string;
   voiceWavFile: string;
@@ -76,6 +80,64 @@ export interface EmotionalReading {
 
 export type PhotoTriggerKind = 'explicit' | 'new_place' | 'milestone' | 'random';
 
+/** Modo de medios del chat: sin medios, solo imagen, solo video o ambos. */
+export type ChatMediaMode = 'off' | 'image' | 'video' | 'both';
+
+/**
+ * Proveedor de medios: 'colab' = GPU del Colab (imagen + video corto),
+ * 'local' = alias histórico que hoy también usa el Colab con fallback a
+ * sd-turbo, Colab y 'legacy' siguen existiendo.
+ */
+export type MediaProvider = 'legacy' | 'local' | 'colab' | 'local-slideshow';
+
+export interface PromptProfile {
+  id: string;
+  name: string;
+  level: number;
+  description: string;
+  systemPrompt: string;
+  postHistoryNote: string;
+  mediaStyle: string;
+  intensity: string;
+}
+
+export interface PromptProfilesFile {
+  version?: number;
+  updatedAt?: string;
+  note?: string;
+  rails?: Record<string, string>;
+  profiles: PromptProfile[];
+}
+
+export interface MediaJobState {
+  id: string;
+  kind: 'video' | 'avatar-video';
+  status: 'pending' | 'processing' | 'done' | 'error';
+  url?: string;
+  mediaId?: string;
+  poster?: string;
+  caption?: string;
+  engine?: string;
+  error?: string;
+  costUsd?: number | null;
+  elapsedMs?: number;
+}
+
+export interface MediaProviderStatus {
+  ok: boolean;
+  /** Flag único que decide si la UI muestra las acciones de medios. */
+  available?: boolean;
+  provider: string;
+  hasKey: boolean;
+  keyOk: boolean;
+  balanceUsd: number | null;
+  canGenerateImage: boolean;
+  canGenerateVideo: boolean;
+  imageModel: string;
+  videoModel: string;
+  reason: string;
+}
+
 export interface SceneState {
   version: 1;
   characterId: string;
@@ -101,13 +163,38 @@ export interface PhotoMessageData {
   trigger: PhotoTriggerKind;
   seed?: number;
   aspectRatio: '3:4';
+  /** Motor real que generó la foto (colab = GPU). */
+  motor?: 'colab' | 'sd-turbo' | string;
+  width?: number;
+  height?: number;
+}
+
+export interface VideoMessageData {
+  media_id: string;
+  url: string;
+  caption?: string;
+  tags: string[];
+  trigger: PhotoTriggerKind;
+  seed?: number;
+  mime: string;
+  /** Miniatura (primer frame) para el reproductor y la galería. */
+  poster?: string;
+  durationSec?: number;
+  frames?: number;
+  fps?: number;
+  width?: number;
+  height?: number;
+  motor?: 'colab' | string;
 }
 
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
-  type?: 'text' | 'photo';
+  type?: 'text' | 'photo' | 'video';
   photo?: PhotoMessageData;
+  video?: VideoMessageData;
+  /** Mensaje temporal mientras se genera una foto pedida en el chat. */
+  photoPending?: boolean;
   swipes: string[];
   swipeIndex: number;
   timestamp: number;
@@ -123,7 +210,6 @@ export interface ChatSession {
 export interface TtsConfig {
   engineMode: TtsEngineMode;
   endpointUrl: string;
-  fallbackToGemini: boolean;
   autoPlay: boolean;
   textFilter: TtsTextFilter;
   defaultVoiceId: string;
@@ -132,7 +218,6 @@ export interface TtsConfig {
 
 export interface ChatModelConfig {
   provider: ChatProvider;
-  geminiModel: 'gemini-4-hydrogen' | 'gemini-3.1-flash-lite' | 'gemini-3.5-flash-lite';
   customBaseUrl: string;
   customModel: string;
   openrouterPreset?: string;
@@ -142,6 +227,16 @@ export interface ChatModelConfig {
   globalSystemPrompt: string;
   postHistoryNote?: string;
   photoRandomChance?: number;
+  /** Default 'image' para conservar el comportamiento actual. */
+  mediaMode?: ChatMediaMode;
+  /** Endpoint de Automatic1111 + AnimateDiff para video. Vacio = servicio Kaggle 'sd'. */
+  videoEndpointUrl?: string;
+  /** Proveedor de imagen/video (local/Colab por defecto). */
+  mediaProvider?: MediaProvider;
+  /** Id del perfil de rol activo (data/prompt-profiles.json). */
+  promptProfile?: string;
+  /** Modo adulto +18: inyecta directiva explícita y evita censura en medios. */
+  adultMode?: boolean;
 }
 
 export interface WavVoiceAsset {
@@ -160,7 +255,7 @@ export interface UnifiedWorkspaceBundle {
   personajeActivoId?: string;
 }
 
-export type ImageGenSource = 'auto' | 'automatic1111' | 'gemini';
+export type ImageGenSource = 'auto' | 'automatic1111';
 
 export interface ImageGenConfig {
   source: ImageGenSource;
@@ -178,7 +273,6 @@ export interface SavedChatMotorPreset {
   id: string;
   label: string;
   provider: ChatProvider;
-  geminiModel?: ChatModelConfig['geminiModel'];
   customBaseUrl?: string;
   customModel?: string;
   openrouterPreset?: string;
@@ -213,8 +307,6 @@ export interface MotorPresetCollection {
 }
 
 export interface ServerConfigInfo {
-  hasGeminiKey: boolean;
-  hasGeminiTtsKey?: boolean;
   hasElevenLabsKey?: boolean;
   hasChatterboxUrl: boolean;
   chatterboxUrlConfigured: string;
@@ -259,7 +351,7 @@ export interface ModelValidationResult {
 export interface AutodetectProbeResult {
   provider?: ChatProvider;
   baseUrl: string;
-  providerLabel: 'Ollama' | 'OpenRouter' | 'Gemini' | 'Custom';
+  providerLabel: 'Ollama' | 'OpenRouter' | 'Custom';
   model: string;
   ok: boolean;
   status: number;

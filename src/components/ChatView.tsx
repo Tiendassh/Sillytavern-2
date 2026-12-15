@@ -3,6 +3,7 @@ import {
   Check,
   Edit3,
   Globe,
+  Images,
   Loader2,
   Maximize2,
   Menu,
@@ -12,6 +13,7 @@ import {
   Play,
   Plus,
   RotateCcw,
+  RefreshCw,
   Send,
   Settings,
   Sliders,
@@ -20,6 +22,7 @@ import {
   Trash2,
   User,
   Users,
+  Video,
   Volume2,
   VolumeX,
   Wand2,
@@ -42,6 +45,7 @@ import {
   type TtsSynthesisResult,
 } from '../utils/tavernHelpers';
 import { stripEstadoForDisplay } from '../utils/roleplayCore';
+import { apiFetch } from '../utils/telegram';
 
 interface BrowserSpeechRecognition {
   lang: string;
@@ -63,8 +67,18 @@ interface ChatViewProps {
   chatConfig: ChatModelConfig;
   ttsConfig: TtsConfig;
   isGenerating: boolean;
+  /** Viene de GET /api/media/status (available). Si es false, no se muestran foto/video/avatar. */
+  mediaAvailable?: boolean;
+  adultMode?: boolean;
   generatingPhoto?: boolean;
   onGeneratePhoto?: () => void;
+  onOpenGallery?: () => void;
+  generatingVideo?: boolean;
+  onGenerateVideo?: () => void;
+  onDeleteConversation?: () => void;
+  mediaJobLabel?: string | null;
+  mediaJobElapsed?: number;
+  activePromptProfileName?: string | null;
   chatError?: string | null;
   onClearChatError?: () => void;
   autodetectingModel?: boolean;
@@ -84,6 +98,7 @@ interface ChatViewProps {
   onOpenConfigModal: (tab: 'models' | 'profile') => void;
   onGoToCharacterEdit: () => void;
   onOpenChatSettings: () => void;
+  onOpenSidebar?: () => void;
   audioState: {
     activeMessageId: string | null;
     loadingMessageId: string | null;
@@ -126,8 +141,17 @@ export function ChatView({
   chatConfig,
   ttsConfig,
   isGenerating,
+  mediaAvailable = false,
+  adultMode = false,
   generatingPhoto = false,
   onGeneratePhoto,
+  onOpenGallery,
+  generatingVideo = false,
+  onGenerateVideo,
+  onDeleteConversation,
+  mediaJobLabel = null,
+  mediaJobElapsed = 0,
+  activePromptProfileName = null,
   chatError,
   onClearChatError,
   autodetectingModel = false,
@@ -146,6 +170,7 @@ export function ChatView({
   onOpenConfigModal,
   onGoToCharacterEdit,
   onOpenChatSettings,
+  onOpenSidebar,
   audioState,
   onPlayMessageAudio,
   onTogglePauseAudio,
@@ -166,6 +191,15 @@ export function ChatView({
   const [editingLast, setEditingLast] = useState(false);
   const [editDraft, setEditDraft] = useState('');
   const [internalPortraitVisorOpen, setInternalPortraitVisorOpen] = useState(false);
+  const [suggestions, setSuggestions] = useState<
+    Array<{ id: string; text: string; kind: "text" | "photo" }>
+  >([]);
+  const [suggestLoading, setSuggestLoading] = useState(false);
+  const suggestionsCacheRef = useRef<
+    Map<string, Array<{ id: string; text: string; kind: "text" | "photo" }>>
+  >(new Map());
+  const suggestAbortRef = useRef<AbortController | null>(null);
+  const suggestDebounceRef = useRef<number | null>(null);
 
   // Mobile keyboard handling via visualViewport
   const [mobileViewport, setMobileViewport] = useState<{
@@ -182,6 +216,15 @@ export function ChatView({
       }
     }
     return '';
+  }, [messages]);
+
+  // Ultimo video generado: se muestra como tarjeta flotante sobre la escena.
+  const latestVideo = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const m = messages[i];
+      if (m.type === 'video' && m.video?.url) return m.video;
+    }
+    return null;
   }, [messages]);
 
   const targetSceneSrc = latestScenePhotoUrl || character.avatar || '';
@@ -429,6 +472,16 @@ export function ChatView({
   const subtitleEntries = useMemo(() => {
     return messages
       .map((msg) => {
+        if (msg.photoPending) {
+          const label = stripEstadoForDisplay(msg.swipes[msg.swipeIndex] ?? "").trim();
+          return {
+            id: msg.id,
+            role: msg.role,
+            text: label || "Generando foto…",
+            isEmptyPending: false,
+            isPhotoPending: true,
+          };
+        }
         if (msg.type === 'photo' && msg.photo) {
           const cap = stripEstadoForDisplay(
             applyTavernMacros(msg.photo.caption || '', character.name, userPersona.name)
@@ -438,6 +491,19 @@ export function ChatView({
             role: msg.role,
             text: cap || '[Nueva foto enviada]',
             isEmptyPending: false,
+            isPhotoPending: false,
+          };
+        }
+        if (msg.type === 'video' && msg.video) {
+          const cap = stripEstadoForDisplay(
+            applyTavernMacros(msg.video.caption || '', character.name, userPersona.name)
+          ).trim();
+          return {
+            id: msg.id,
+            role: msg.role,
+            text: cap || '[Nuevo video enviado]',
+            isEmptyPending: false,
+            isPhotoPending: false,
           };
         }
         const raw = msg.swipes[msg.swipeIndex] ?? '';
@@ -449,6 +515,7 @@ export function ChatView({
           role: msg.role,
           text: clean,
           isEmptyPending: msg.role === 'assistant' && !clean,
+          isPhotoPending: false,
         };
       })
       .filter((item) => item.text.length > 0 || item.isEmptyPending);
@@ -456,7 +523,11 @@ export function ChatView({
 
   const lastAssistantMsg = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i -= 1) {
-      if (messages[i].role === 'assistant' && messages[i].type !== 'photo') {
+      if (
+        messages[i].role === 'assistant' &&
+        messages[i].type !== 'photo' &&
+        messages[i].type !== 'video'
+      ) {
         return messages[i];
       }
     }
@@ -478,11 +549,113 @@ export function ChatView({
         )
       ).trim()
     : '';
+  const heroVoiceText =
+    lastAssistantCleanText ||
+    stripEstadoForDisplay(
+      applyTavernMacros(character.firstMessage || '', character.name, userPersona.name)
+    ).trim();
+  const heroVoiceKey = lastAssistantMsg
+    ? `${lastAssistantMsg.id}:${lastAssistantMsg.swipeIndex}`
+    : `hero-${character.id}`;
+
+  const suggestCacheKey = lastAssistantMsg
+    ? `${character.id}:${lastAssistantMsg.id}:${lastAssistantMsg.swipeIndex}`
+    : "";
+
+  const requestSuggestions = useCallback(
+    async (opts?: { force?: boolean }) => {
+      if (!lastAssistantMsg || !lastAssistantCleanText.trim()) {
+        setSuggestions([]);
+        return;
+      }
+      const key = `${character.id}:${lastAssistantMsg.id}:${lastAssistantMsg.swipeIndex}`;
+      if (!opts?.force) {
+        const cacheHit = suggestionsCacheRef.current.get(key);
+        if (cacheHit) {
+          setSuggestions(cacheHit);
+          return;
+        }
+      }
+      suggestAbortRef.current?.abort();
+      const controller = new AbortController();
+      suggestAbortRef.current = controller;
+      setSuggestLoading(true);
+      try {
+        const recent = messages.slice(-4).map((m) => ({
+          role: m.role,
+          content:
+            m.type === "photo" || m.type === "video"
+              ? ""
+              : (m.swipes[m.swipeIndex] ?? "").replace(/<estado>[\s\S]*?<\/estado>/gi, "").slice(-600),
+        }));
+        const res = await apiFetch("/api/suggest", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
+          body: JSON.stringify({
+            personajeId: character.id,
+            chatId: character.id,
+            personajeNombre: character.name,
+            userName: userPersona.name,
+            ultimosMensajes: recent,
+            count: 3,
+          }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          sugerencias?: string[];
+          suggestions?: Array<{ id?: string; text?: string; kind?: string }>;
+        };
+        const rawItems = Array.isArray(data.suggestions) && data.suggestions.length > 0
+          ? data.suggestions.map((it, idx) => ({
+              id: it.id || `s${idx + 1}`,
+              text: String(it.text || "").trim(),
+              kind: it.kind === "photo" ? ("photo" as const) : ("text" as const),
+            }))
+          : (Array.isArray(data.sugerencias) ? data.sugerencias : []).map((text, idx) => ({
+              id: `s${idx + 1}`,
+              text: String(text || "").trim(),
+              kind: "text" as const,
+            }));
+        const clean = rawItems.filter((it) => it.text.length > 0).slice(0, 3);
+        if (clean.length > 0) {
+          suggestionsCacheRef.current.set(key, clean);
+          setSuggestions(clean);
+        }
+      } catch {
+        // Fallback silencioso: sin chips si la red o Ollama fallan.
+      } finally {
+        if (suggestAbortRef.current === controller) {
+          setSuggestLoading(false);
+        }
+      }
+    },
+    [character.id, character.name, lastAssistantCleanText, lastAssistantMsg, messages, userPersona.name]
+  );
+
+  // Limpia los chips al cambiar de mensaje del personaje.
+  useEffect(() => {
+    setSuggestions(suggestCacheKey ? suggestionsCacheRef.current.get(suggestCacheKey) || [] : []);
+  }, [suggestCacheKey]);
+
+  const scheduleSuggestions = useCallback(() => {
+    if (suggestDebounceRef.current) window.clearTimeout(suggestDebounceRef.current);
+    suggestDebounceRef.current = window.setTimeout(() => {
+      void requestSuggestions();
+    }, 550);
+  }, [requestSuggestions]);
+
+  useEffect(() => {
+    return () => {
+      if (suggestDebounceRef.current) window.clearTimeout(suggestDebounceRef.current);
+      suggestAbortRef.current?.abort();
+    };
+  }, []);
 
   const statusDotClass = chatError || audioState.error
     ? 'bg-red-400'
     : isGenerating || isSpeaking
-      ? 'bg-amber-400 animate-pulse'
+      ? 'bg-pink-400 animate-pulse'
       : 'bg-emerald-400';
 
   const showTypingDots =
@@ -501,263 +674,515 @@ export function ChatView({
         }
       : undefined;
 
+  const chatEntries = useMemo(() => {
+    return messages
+      .map((msg) => {
+        const raw = msg.swipes[msg.swipeIndex] ?? '';
+        const clean = stripEstadoForDisplay(
+          applyTavernMacros(raw, character.name, userPersona.name)
+        ).trim();
+        return {
+          id: msg.id,
+          role: msg.role,
+          swipeIndex: msg.swipeIndex,
+          text: clean,
+          photo: msg.type === 'photo' ? msg.photo : undefined,
+          video: msg.type === 'video' ? msg.video : undefined,
+          photoPending: Boolean(msg.photoPending),
+        };
+      })
+      .filter(
+        (entry) =>
+          entry.text.length > 0 ||
+          Boolean(entry.photo) ||
+          Boolean(entry.video) ||
+          entry.photoPending
+      );
+  }, [messages, character.name, userPersona.name]);
+
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [chatEntries.length, isGenerating, suggestions.length]);
+
+  const openAvatar = () => {
+    if (onOpenAvatarVisor) onOpenAvatarVisor();
+    else setInternalPortraitVisorOpen(true);
+  };
+
+  const lastAssistantBubbleText = (entry: { id: string; swipeIndex: number; text: string }) => {
+    const key = `${entry.id}:${entry.swipeIndex}`;
+    const isThisPlaying = audioState.activeMessageId === key;
+    const isLoading = audioState.loadingMessageId === key;
+    return (
+      <button
+        type="button"
+        onClick={() => {
+          if (isThisPlaying) onTogglePauseAudio();
+          else onPlayMessageAudio(key, entry.text);
+        }}
+        disabled={isLoading}
+        className={`mt-1.5 inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full text-[11px] font-semibold transition-colors cursor-pointer ${
+          isThisPlaying
+            ? 'candy-gradient text-white'
+            : 'bg-[#fdf2fa] text-[#be185d] hover:bg-pink-100'
+        }`}
+        aria-label={isThisPlaying ? 'Pausar voz' : 'Escuchar mensaje'}
+        title={isThisPlaying ? 'Pausar voz' : 'Escuchar mensaje'}
+      >
+        {isLoading ? (
+          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+        ) : isThisPlaying ? (
+          <Pause className="w-3.5 h-3.5" />
+        ) : (
+          <Volume2 className="w-3.5 h-3.5" />
+        )}
+        <span>{isThisPlaying ? 'Pausar' : 'Escuchar'}</span>
+      </button>
+    );
+  };
+
   return (
     <div
       style={mobileFrameStyle}
-      className="relative w-full h-[100dvh] bg-black overflow-hidden sm:flex sm:items-center sm:justify-center select-none"
+      className="relative w-full h-full min-h-0 flex flex-col overflow-hidden bg-[#fdf7fb] select-none"
     >
-      {/* Desktop backdrop: blurred copy of active photo + pure black surround */}
+      {/* Fondo suave con la escena activa (foto del personaje) */}
       {activeSceneSrc && !sceneImageFailed && (
         <img
           src={activeSceneSrc}
           alt=""
           aria-hidden="true"
           referrerPolicy="no-referrer"
-          className="hidden sm:block absolute inset-0 w-full h-full object-cover object-[50%_25%] scale-110 blur-[44px] opacity-40 pointer-events-none"
+          className="absolute inset-0 w-full h-full object-cover object-[50%_25%] opacity-[0.14] blur-2xl scale-110 pointer-events-none"
         />
       )}
       <div
         aria-hidden="true"
-        className="hidden sm:block absolute inset-0 bg-black/55 pointer-events-none"
+        className="absolute inset-0 pointer-events-none bg-gradient-to-b from-white/55 via-[#fdf7fb]/85 to-[#fdf7fb]"
       />
 
-      {/* Broadcast Stage: full mobile 100dvh, centered 480px 9:16 frame on desktop */}
-      <div className="relative w-full h-full sm:w-[480px] sm:max-w-[calc(100dvh*9/16)] sm:h-auto sm:aspect-[9/16] sm:max-h-[100dvh] bg-[#0a0a0c] overflow-hidden sm:shadow-[0_0_90px_rgba(0,0,0,0.95)] sm:border sm:border-white/10">
-        {/* CAPA 0: Full-bleed character/scene photo, 50% 25%, 40s Ken Burns drift, click = immersion */}
-        <div
-          role="button"
-          tabIndex={0}
-          aria-label="Alternar modo inmersión"
-          onClick={handleToggleImmerse}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault();
-              handleToggleImmerse();
-            }
-          }}
-          className="absolute inset-0 z-0 overflow-hidden bg-[#0a0a0c] cursor-pointer focus:outline-none"
-        >
-          {previousSceneSrc && (
-            <img
-              src={previousSceneSrc}
-              alt=""
-              aria-hidden="true"
-              referrerPolicy="no-referrer"
-              className="absolute inset-0 w-full h-full object-cover object-[50%_25%] animate-ken-burns pointer-events-none"
+      {/* Header del chat */}
+      <header className="relative z-20 shrink-0 h-[60px] px-2.5 sm:px-5 flex items-center justify-between gap-2 bg-white/85 backdrop-blur-xl border-b border-[#f1e3f3]">
+        <div className="flex items-center gap-2 min-w-0">
+          <button
+            type="button"
+            onClick={onOpenSidebar}
+            className="lg:hidden w-11 h-11 -ml-1 rounded-2xl flex items-center justify-center text-[#5c4a64] hover:bg-pink-50 cursor-pointer shrink-0"
+            aria-label="Abrir personajes"
+          >
+            <Menu className="w-5 h-5" />
+          </button>
+          <button
+            type="button"
+            onClick={openAvatar}
+            className="flex items-center gap-2.5 min-w-0 cursor-pointer rounded-full pr-2 hover:bg-pink-50/70 transition-colors"
+            title={`Ver foto de ${character.name}`}
+          >
+            <Avatar
+              src={character.avatar}
+              name={character.name}
+              size="header"
+              shape="circle"
+              speaking={isSpeaking}
+              online
             />
-          )}
-
-          {activeSceneSrc && !sceneImageFailed ? (
-            <img
-              src={activeSceneSrc}
-              alt={character.name}
-              referrerPolicy="no-referrer"
-              onError={() => setSceneImageFailed(true)}
-              className={`absolute inset-0 w-full h-full object-cover object-[50%_25%] animate-ken-burns pointer-events-none transition-opacity duration-500 ${
-                sceneFadingIn ? 'opacity-90' : 'opacity-100'
-              }`}
-            />
-          ) : (
-            <div className="absolute inset-0 bg-[radial-gradient(circle_at_50%_25%,rgba(245,158,11,0.22),rgba(10,10,12,0.98)_65%)]" />
-          )}
+            <div className="min-w-0 text-left">
+              <div className="font-display text-sm sm:text-base font-bold text-[#2d1b33] truncate leading-tight">
+                {character.name}
+              </div>
+              <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#8a7891] leading-tight">
+                <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${statusDotClass}`} />
+                <span className="truncate">
+                  {isGenerating ? 'Escribiendo…' : 'Online'}
+                </span>
+                {activePromptProfileName && (
+                  <span className="hidden md:inline text-[#a855f7] truncate">
+                    · {activePromptProfileName}
+                  </span>
+                )}
+              </div>
+            </div>
+          </button>
         </div>
 
-        {/* CAPA 1: Top & bottom scrim gradient (black 70% edges -> transparent center) */}
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0 z-10"
-          style={{
-            background:
-              'linear-gradient(to bottom, rgba(0,0,0,0.70) 0%, rgba(0,0,0,0) 28%, rgba(0,0,0,0) 62%, rgba(0,0,0,0.70) 100%)',
-          }}
-        />
+        <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
+          {onOpenGallery && (
+            <button
+              type="button"
+              onClick={onOpenGallery}
+              className="hidden sm:flex w-11 h-11 items-center justify-center rounded-full text-[#7e3a76] hover:bg-pink-50 hover:text-[#be185d] transition-colors cursor-pointer shrink-0"
+              aria-label="Abrir galería de fotos"
+              title="Galería"
+            >
+              <Images className="w-5 h-5" />
+            </button>
+          )}
+          {mediaAvailable && onGeneratePhoto && (
+            <button
+              type="button"
+              onClick={onGeneratePhoto}
+              disabled={generatingPhoto}
+              className="w-11 h-11 flex items-center justify-center rounded-full text-[#7e3a76] hover:bg-pink-50 hover:text-[#be185d] disabled:opacity-50 transition-colors cursor-pointer shrink-0"
+              aria-label="Mandame una foto"
+              title="Mandame una foto"
+            >
+              {generatingPhoto ? (
+                <Loader2 className="w-5 h-5 animate-spin text-[#f43f8e]" />
+              ) : (
+                <Wand2 className="w-5 h-5" />
+              )}
+            </button>
+          )}
+          {mediaAvailable && onGenerateVideo && (
+            <button
+              type="button"
+              onClick={onGenerateVideo}
+              disabled={generatingVideo || Boolean(mediaJobLabel)}
+              className="w-11 h-11 flex items-center justify-center rounded-full text-[#7e3a76] hover:bg-pink-50 hover:text-[#be185d] disabled:opacity-50 transition-colors cursor-pointer shrink-0"
+              aria-label="Grabame un video"
+              title="Grabame un video"
+            >
+              {generatingVideo ? (
+                <Loader2 className="w-5 h-5 animate-spin text-[#f43f8e]" />
+              ) : (
+                <Video className="w-5 h-5" />
+              )}
+            </button>
+          )}
+          {lastAssistantMsg && activeAudioCacheKey && lastAssistantCleanText && (
+            <button
+              type="button"
+              onClick={() => {
+                if (audioState.activeMessageId === activeAudioCacheKey) {
+                  onTogglePauseAudio();
+                } else {
+                  onPlayMessageAudio(activeAudioCacheKey, lastAssistantCleanText);
+                }
+              }}
+              disabled={audioState.loadingMessageId === activeAudioCacheKey}
+              className={`hidden md:flex w-11 h-11 items-center justify-center rounded-full transition-colors cursor-pointer shrink-0 ${
+                isSpeaking
+                  ? 'candy-gradient text-white'
+                  : 'text-[#7e3a76] hover:bg-pink-50 hover:text-[#be185d]'
+              }`}
+              aria-label={isSpeaking ? 'Pausar voz' : 'Escuchar último mensaje'}
+              title={isSpeaking ? 'Pausar voz' : 'Escuchar último mensaje'}
+            >
+              {audioState.loadingMessageId === activeAudioCacheKey ? (
+                <Loader2 className="w-5 h-5 animate-spin" />
+              ) : isSpeaking ? (
+                <Pause className="w-5 h-5" />
+              ) : (
+                <Volume2 className="w-5 h-5" />
+              )}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setMenuOpen(true)}
+            className="w-11 h-11 -mr-1 flex items-center justify-center rounded-full text-[#7e3a76] hover:bg-pink-50 hover:text-[#be185d] transition-colors cursor-pointer shrink-0"
+            aria-label="Abrir menú"
+          >
+            <Menu className="w-5 h-5" />
+          </button>
+        </div>
+      </header>
 
-        {/* CAPA 2: 44 px translucent blurred top bar + small "EN VIVO" & timer below top-left */}
-        <div
-          className={`absolute top-0 inset-x-0 z-20 pt-[env(safe-area-inset-top)] transition-opacity duration-300 ${
-            immersed ? 'opacity-0 pointer-events-none' : 'opacity-100'
-          }`}
-          onClick={(e) => e.stopPropagation()}
-        >
-          <header className="h-[44px] px-3 flex items-center justify-between gap-2.5 bg-[#0a0a0c]/50 backdrop-blur-md border-b border-white/10">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <Avatar
-                src={character.avatar}
-                name={character.name}
-                size="header"
-                shape="circle"
-                speaking={isSpeaking}
-              />
-              <span className="font-display text-sm font-semibold text-[#f2f2f2] truncate">
-                {character.name}
-              </span>
-              <span
-                aria-label="Estado de transmisión"
-                className={`w-2 h-2 rounded-full shrink-0 ${statusDotClass}`}
-              />
+      {/* Lista de mensajes */}
+      <div className="relative z-10 flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 sm:px-6 py-4">
+        <div className="mx-auto w-full max-w-2xl space-y-3">
+          <section className="candy-card overflow-hidden mb-1 candy-msg-in">
+            <div className="relative h-24 sm:h-28 candy-gradient">
+              <div className="absolute inset-0 opacity-30 bg-[radial-gradient(circle_at_20%_20%,#fff_0%,transparent_45%)]" />
+              <div className="absolute right-3 top-3 flex items-center gap-1.5">
+                {adultMode && (
+                  <span className="px-2 py-0.5 rounded-full bg-white/90 text-[#be185d] text-[10px] font-bold tracking-wide">
+                    +18 ADULTOS
+                  </span>
+                )}
+                <span className="px-2 py-0.5 rounded-full bg-white/25 text-white text-[10px] font-semibold backdrop-blur">
+                  En línea
+                </span>
+              </div>
             </div>
-
-            <div className="flex items-center gap-1 shrink-0">
-              {onGeneratePhoto && (
+            <div className="px-4 pb-4 -mt-9 relative">
+              <div className="flex items-end gap-3">
                 <button
                   type="button"
-                  onClick={onGeneratePhoto}
-                  disabled={generatingPhoto}
-                  className="w-9 h-9 flex items-center justify-center rounded-lg text-[#f2f2f2] hover:text-amber-400 hover:bg-white/10 disabled:opacity-50 transition-colors cursor-pointer shrink-0"
-                  aria-label="Generar foto de escena"
-                  title="Generar foto de escena (Automatic1111 / Gemini)"
+                  onClick={openAvatar}
+                  className="relative rounded-full ring-4 ring-white shadow-[0_8px_24px_rgba(190,110,180,0.25)] cursor-pointer shrink-0"
+                  title={`Ver foto de ${character.name}`}
                 >
-                  {generatingPhoto ? (
-                    <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
-                  ) : (
-                    <Wand2 className="w-4 h-4" />
-                  )}
+                  <Avatar
+                    src={character.avatar}
+                    name={character.name}
+                    size="lg"
+                    className="!w-20 !h-20 sm:!w-24 sm:!h-24"
+                    online
+                  />
                 </button>
-              )}
-              {lastAssistantMsg && activeAudioCacheKey && lastAssistantCleanText && (
+                <div className="min-w-0 flex-1 pb-0.5">
+                  <h2 className="font-display text-lg sm:text-xl font-extrabold text-[#2d1b33] truncate">
+                    {character.name}
+                  </h2>
+                  <p className="text-[11px] sm:text-xs text-[#8a7891] truncate">
+                    {character.tagline || 'Compañía cercana, charla libre'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="mt-2.5 flex flex-wrap gap-1.5">
+                <span className="candy-chip px-2.5 py-1 rounded-full text-[10px] font-semibold border">
+                  {linkedWorld?.name || 'Mundo propio'}
+                </span>
+                {adultMode && (
+                  <span className="candy-chip px-2.5 py-1 rounded-full text-[10px] font-semibold border">
+                    Rol +18
+                  </span>
+                )}
+                {mediaAvailable && (
+                  <span className="candy-chip px-2.5 py-1 rounded-full text-[10px] font-semibold border">
+                    Foto y video
+                  </span>
+                )}
+                <span className="candy-chip px-2.5 py-1 rounded-full text-[10px] font-semibold border">
+                  Voz natural
+                </span>
+              </div>
+
+              <p className="mt-2.5 text-xs leading-relaxed text-[#5c4a64] line-clamp-3">
+                {applyTavernMacros(
+                  (character.description || character.scenario || character.tagline || 'Escribile para empezar una charla en personaje.').replace(/\{\{char\}\}/gi, character.name).replace(/\{\{user\}\}/gi, userPersona.name),
+                  character.name,
+                  userPersona.name
+                )}
+              </p>
+
+              <div className="mt-3 flex flex-wrap gap-2">
                 <button
                   type="button"
                   onClick={() => {
-                    if (audioState.activeMessageId === activeAudioCacheKey) {
-                      onTogglePauseAudio();
-                    } else {
-                      onPlayMessageAudio(activeAudioCacheKey, lastAssistantCleanText);
-                    }
+                    inputRef.current?.focus();
+                    inputRef.current?.scrollIntoView({ block: 'center' });
                   }}
-                  disabled={audioState.loadingMessageId === activeAudioCacheKey}
-                  className={`w-9 h-9 flex items-center justify-center rounded-lg transition-colors cursor-pointer shrink-0 ${
-                    isSpeaking
-                      ? 'bg-amber-500 text-[#0a0a0c]'
-                      : audioState.warning || audioState.error
-                        ? 'bg-amber-500/20 text-amber-300 border border-amber-500/50 animate-pulse'
-                        : 'text-[#f2f2f2] hover:text-amber-400 hover:bg-white/10'
-                  }`}
-                  aria-label={isSpeaking ? 'Pausar voz' : 'Escuchar último mensaje'}
-                  title={isSpeaking ? 'Pausar voz' : 'Escuchar último mensaje'}
+                  className="candy-btn candy-btn--primary min-h-[42px] !px-4 text-xs"
                 >
-                  {audioState.loadingMessageId === activeAudioCacheKey ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : isSpeaking ? (
-                    <Pause className="w-4 h-4" />
-                  ) : (
-                    <Volume2 className="w-4 h-4" />
-                  )}
+                  <Sparkles className="w-4 h-4" />
+                  <span>Chatear ahora</span>
                 </button>
-              )}
-
-              <button
-                type="button"
-                onClick={() => setMenuOpen(true)}
-                className="w-10 h-10 -mr-1.5 flex items-center justify-center rounded-lg text-[#f2f2f2] hover:text-amber-400 hover:bg-white/10 transition-colors cursor-pointer shrink-0"
-                aria-label="Abrir menú"
-              >
-                <Menu className="w-5 h-5" />
-              </button>
+                {mediaAvailable && onGeneratePhoto && (
+                  <button
+                    type="button"
+                    onClick={onGeneratePhoto}
+                    disabled={generatingPhoto}
+                    className="candy-btn candy-btn--soft min-h-[42px] !px-3.5 text-xs disabled:opacity-50"
+                  >
+                    {generatingPhoto ? (
+                      <Loader2 className="w-4 h-4 animate-spin text-[#f43f8e]" />
+                    ) : (
+                      <Wand2 className="w-4 h-4 text-[#f43f8e]" />
+                    )}
+                    <span>{generatingPhoto ? 'Generando…' : 'Pedir foto'}</span>
+                  </button>
+                )}
+                {mediaAvailable && onGenerateVideo && (
+                  <button
+                    type="button"
+                    onClick={onGenerateVideo}
+                    disabled={generatingVideo || Boolean(mediaJobLabel)}
+                    className="candy-btn candy-btn--soft min-h-[42px] !px-3.5 text-xs disabled:opacity-50"
+                  >
+                    {generatingVideo ? (
+                      <Loader2 className="w-4 h-4 animate-spin text-[#a855f7]" />
+                    ) : (
+                      <Video className="w-4 h-4 text-[#a855f7]" />
+                    )}
+                    <span>{generatingVideo ? 'Grabando…' : 'Pedir video'}</span>
+                  </button>
+                )}
+                {heroVoiceText && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (audioState.activeMessageId === heroVoiceKey) onTogglePauseAudio();
+                      else onPlayMessageAudio(heroVoiceKey, heroVoiceText);
+                    }}
+                    disabled={audioState.loadingMessageId === heroVoiceKey}
+                    className="candy-btn candy-btn--soft min-h-[42px] !px-3.5 text-xs disabled:opacity-50"
+                  >
+                    {audioState.loadingMessageId === heroVoiceKey ? (
+                      <Loader2 className="w-4 h-4 animate-spin text-[#a855f7]" />
+                    ) : audioState.activeMessageId === heroVoiceKey && isSpeaking ? (
+                      <Pause className="w-4 h-4 text-[#a855f7]" />
+                    ) : (
+                      <Volume2 className="w-4 h-4 text-[#a855f7]" />
+                    )}
+                    <span>{isSpeaking && audioState.activeMessageId === heroVoiceKey ? 'Pausar voz' : 'Escuchar voz'}</span>
+                  </button>
+                )}
+                {onOpenGallery && (
+                  <button
+                    type="button"
+                    onClick={onOpenGallery}
+                    className="candy-btn candy-btn--soft min-h-[42px] !px-3.5 text-xs"
+                  >
+                    <Images className="w-4 h-4 text-[#be185d]" />
+                    <span>Galería</span>
+                  </button>
+                )}
+              </div>
             </div>
-          </header>
+          </section>
 
-          {/* Small decorative EN VIVO badge & timer top-left */}
-          <div className="pointer-events-none px-3 pt-2 flex items-center gap-2 text-[11px] font-mono-tabular text-[#f2f2f2]/90">
-            <span className="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-black/55 backdrop-blur-sm border border-white/10 tracking-wide">
-              <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
-              <span className="font-semibold text-[#f2f2f2]">EN VIVO</span>
-            </span>
-            <span className="px-1.5 py-0.5 rounded bg-black/45 backdrop-blur-sm text-[#f2f2f2]/85">
-              {formatBroadcastClock(liveSeconds)}
-            </span>
-          </div>
-        </div>
-
-        {/* CAPA 3 & CAPA 4 anchored at bottom */}
-        <div
-          className={`absolute bottom-0 inset-x-0 z-30 px-3 pb-[max(0.6rem,env(safe-area-inset-bottom))] transition-opacity duration-300 ${
-            immersed ? 'opacity-0 pointer-events-none' : 'opacity-100'
-          }`}
-          onClick={(e) => e.stopPropagation()}
-        >
-          {/* CAPA 3: Frosted-glass subtitle zone (12vh collapsed / 30vh expanded, 2 visible lines when collapsed) */}
-          <div
-            onClick={() => setSubtitleExpanded((prev) => !prev)}
-            role="button"
-            tabIndex={0}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                setSubtitleExpanded((prev) => !prev);
-              }
-            }}
-            aria-label={
-              subtitleExpanded ? 'Contraer subtítulos' : 'Expandir subtítulos'
-            }
-            className={`mb-2 rounded-xl bg-[#0a0a0c]/50 backdrop-blur-md border border-white/10 px-3.5 py-2 transition-[max-height] duration-300 ease-out cursor-pointer overflow-hidden ${
-              subtitleExpanded ? 'max-h-[30vh]' : 'max-h-[12vh]'
-            }`}
-          >
-            <div
-              ref={subtitleScrollRef}
-              className={
-                subtitleExpanded
-                  ? 'max-h-[calc(30vh-16px)] overflow-y-auto space-y-2 pr-1'
-                  : 'h-[42px] overflow-y-auto space-y-1.5 pr-1'
-              }
-            >
-              {subtitleEntries.length === 0 && !showTypingDots ? (
-                <p
-                  className="text-white text-[15px] leading-[1.4]"
-                  style={{ textShadow: '0 1px 4px rgba(0, 0, 0, 0.8)' }}
-                >
-                  Escribí o hablá para empezar con {character.name}.
-                </p>
-              ) : (
-                subtitleEntries.map((entry) => {
-                  if (entry.isEmptyPending) return null;
-                  return (
-                    <p
-                      key={entry.id}
-                      className="text-white text-[15px] leading-[1.4] whitespace-pre-wrap break-words"
-                      style={{ textShadow: '0 1px 4px rgba(0, 0, 0, 0.8)' }}
-                    >
-                      {parseRoleplaySegments(entry.text).map((seg, segIdx) => {
-                        if (seg.type === 'action') {
-                          return (
-                            <em key={segIdx} className="italic text-[#f2f2f2]/90">
-                              *{seg.text}*
-                            </em>
-                          );
-                        }
-                        return <span key={segIdx}>{seg.text}</span>;
-                      })}
-                    </p>
-                  );
-                })
-              )}
-
-              {/* Three animated dots in place of subtitles while typing */}
-              {showTypingDots && (
-                <div
-                  className="flex items-center gap-1.5 h-[21px]"
-                  aria-label={`${character.name} está escribiendo`}
-                >
-                  <span
-                    className="w-2 h-2 rounded-full bg-amber-400 animate-typing-dot"
-                    style={{ animationDelay: '0ms' }}
-                  />
-                  <span
-                    className="w-2 h-2 rounded-full bg-amber-400 animate-typing-dot"
-                    style={{ animationDelay: '180ms' }}
-                  />
-                  <span
-                    className="w-2 h-2 rounded-full bg-amber-400 animate-typing-dot"
-                    style={{ animationDelay: '360ms' }}
-                  />
+          {chatEntries.map((entry) => {
+            const isUser = entry.role === 'user';
+            if (entry.photoPending) {
+              return (
+                <div key={entry.id} className="candy-msg-in flex justify-start">
+                  <div className="candy-bubble--assistant rounded-3xl px-4 py-3 max-w-[85%] sm:max-w-[75%]">
+                    <div className="flex items-center gap-2 text-[13px] text-[#7e3a76]">
+                      <Loader2 className="w-4 h-4 animate-spin text-[#f43f8e] shrink-0" />
+                      <span>{entry.text || 'Generando foto…'}</span>
+                    </div>
+                  </div>
                 </div>
-              )}
-            </div>
-          </div>
+              );
+            }
 
-          {/* Non-blocking voice/chat hint above input if active */}
+            if (entry.photo) {
+              return (
+                <div key={entry.id} className="candy-msg-in flex justify-start">
+                  <div className="max-w-[85%] sm:max-w-[75%]">
+                    <div className="candy-bubble--assistant rounded-3xl overflow-hidden p-1.5">
+                      <img
+                        src={entry.photo.url}
+                        alt={entry.photo.caption || `Foto de ${character.name}`}
+                        referrerPolicy="no-referrer"
+                        className="w-full max-w-[260px] max-h-[360px] object-cover rounded-[20px] block bg-pink-50"
+                      />
+                      {entry.text && (
+                        <p className="px-3 pt-2 pb-2 text-[13px] leading-relaxed text-[#3b2742]">
+                          {entry.text}
+                        </p>
+                      )}
+                    </div>
+                    {onOpenGallery && (
+                      <button
+                        type="button"
+                        onClick={onOpenGallery}
+                        className="mt-1.5 ml-1 inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#a855f7] hover:text-[#be185d] cursor-pointer"
+                      >
+                        <Images className="w-3.5 h-3.5" />
+                        Ver galería
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            }
+
+            if (entry.video) {
+              return (
+                <div key={entry.id} className="candy-msg-in flex justify-start">
+                  <div className="max-w-[85%] sm:max-w-[75%]">
+                    <div className="candy-bubble--assistant rounded-3xl overflow-hidden p-1.5">
+                      <video
+                        src={entry.video.url}
+                        poster={entry.video.poster}
+                        controls
+                        muted
+                        loop
+                        playsInline
+                        preload="metadata"
+                        className="w-full max-w-[240px] aspect-[9/16] object-cover rounded-[20px] block bg-black"
+                      />
+                      {entry.text && (
+                        <p className="px-3 pt-2 pb-2 text-[13px] leading-relaxed text-[#3b2742]">
+                          {entry.text}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            }
+
+            return (
+              <div
+                key={entry.id}
+                className={`candy-msg-in flex ${isUser ? 'justify-end' : 'justify-start'}`}
+              >
+                <div
+                  className={`max-w-[86%] sm:max-w-[75%] rounded-3xl px-4 py-2.5 ${
+                    isUser
+                      ? 'candy-bubble--user'
+                      : 'candy-bubble--assistant'
+                  }`}
+                >
+                  {isUser ? (
+                    <p className="text-[14px] leading-relaxed whitespace-pre-wrap break-words text-white">
+                      {entry.text}
+                    </p>
+                  ) : (
+                    <>
+                      <p className="text-[14px] leading-relaxed whitespace-pre-wrap break-words text-[#2d1b33]">
+                        {parseRoleplaySegments(entry.text).map((seg, segIdx) => {
+                          if (seg.type === 'action') {
+                            return (
+                              <em key={segIdx} className="italic text-[#8a7891]">
+                                *{seg.text}*
+                              </em>
+                            );
+                          }
+                          return <span key={segIdx}>{seg.text}</span>;
+                        })}
+                      </p>
+                      {entry.text && lastAssistantBubbleText(entry)}
+                    </>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+
+          {showTypingDots && (
+            <div className="candy-msg-in flex justify-start">
+              <div className="candy-bubble--assistant rounded-3xl px-4 py-3 flex items-center gap-1.5">
+                <span
+                  className="w-2 h-2 rounded-full bg-[#f43f8e] animate-typing-dot"
+                  style={{ animationDelay: '0ms' }}
+                />
+                <span
+                  className="w-2 h-2 rounded-full bg-[#f43f8e] animate-typing-dot"
+                  style={{ animationDelay: '180ms' }}
+                />
+                <span
+                  className="w-2 h-2 rounded-full bg-[#f43f8e] animate-typing-dot"
+                  style={{ animationDelay: '360ms' }}
+                />
+              </div>
+            </div>
+          )}
+          <div ref={messagesEndRef} />
+        </div>
+      </div>
+
+      {/* Composer fijo abajo */}
+      <div className="relative z-20 shrink-0 px-3 sm:px-6 pb-[max(0.65rem,env(safe-area-inset-bottom))] pt-1.5 bg-gradient-to-t from-[#fdf7fb] via-[#fdf7fb]/95 to-transparent">
+        <div className="mx-auto w-full max-w-2xl space-y-1.5">
+          {mediaJobLabel && (
+            <div className="px-3 py-2 rounded-2xl bg-white/95 border border-pink-200 text-xs text-[#7e3a76] flex items-center gap-2 shadow-sm">
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#f43f8e] shrink-0" />
+              <span className="min-w-0 flex-1 break-words">
+                {mediaJobLabel} · {mediaJobElapsed}s
+              </span>
+            </div>
+          )}
+
           {(micHint || chatError || audioState.error || audioState.warning || autodetectBanner) && (
-            <div className="mb-1.5 px-3 py-1.5 rounded-lg bg-[#0a0a0c]/90 border border-amber-500/40 text-xs text-amber-300 flex items-center justify-between gap-2">
+            <div className="px-3 py-2 rounded-2xl bg-white/95 border border-pink-200 text-xs text-[#7e3a76] flex items-center justify-between gap-2 shadow-sm">
               <span className="min-w-0 flex-1 break-words whitespace-normal line-clamp-3">
                 {autodetectBanner || micHint || chatError || audioState.error || audioState.warning}
               </span>
@@ -771,7 +1196,7 @@ export function ChatView({
                       onClick={() =>
                         onPlayMessageAudio(activeAudioCacheKey, lastAssistantCleanText)
                       }
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500 text-slate-950 font-semibold hover:bg-amber-400 cursor-pointer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full candy-gradient text-white font-semibold cursor-pointer"
                     >
                       <Volume2 className="w-3 h-3" />
                       <span>Escuchar</span>
@@ -795,16 +1220,14 @@ export function ChatView({
                           );
                         });
                     }}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500 text-slate-950 font-semibold hover:bg-amber-400 disabled:opacity-50 cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full candy-gradient text-white font-semibold disabled:opacity-50 cursor-pointer"
                   >
                     {autodetectingModel ? (
                       <Loader2 className="w-3 h-3 animate-spin" />
                     ) : (
                       <Sparkles className="w-3 h-3" />
                     )}
-                    <span>
-                      {autodetectingModel ? 'Probando...' : 'Autodetectar'}
-                    </span>
+                    <span>{autodetectingModel ? 'Probando...' : 'Autodetectar'}</span>
                   </button>
                 )}
                 {(chatError || audioState.error || audioState.warning || autodetectBanner) && (
@@ -815,458 +1238,559 @@ export function ChatView({
                       onClearChatError?.();
                       onClearAudioError();
                     }}
-                    className="text-[#f2f2f2]/70 hover:text-white shrink-0 cursor-pointer"
+                    className="text-[#8a7891] hover:text-[#2d1b33] shrink-0 cursor-pointer"
                   >
-                    <X className="w-3.5 h-3.5" />
+                    <X className="w-4 h-4" />
                   </button>
                 )}
               </div>
             </div>
           )}
 
-          {/* CAPA 4: 44 px input row, secondary send button, primary microphone button on right */}
-          <div className="relative z-40 h-[44px] flex items-center gap-2">
-            <input
-              ref={inputRef}
-              type="text"
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  handleSubmit();
-                }
-              }}
-              placeholder={`Mensaje a ${character.name}...`}
-              className="flex-1 min-w-0 h-[44px] rounded-xl bg-[#0a0a0c]/70 backdrop-blur-md border border-white/15 px-3.5 text-[15px] text-[#f2f2f2] placeholder:text-[#f2f2f2]/45 focus:outline-none focus:border-amber-400/80"
-            />
+          {(suggestLoading || suggestions.length > 0) && (
+            <div className="flex items-stretch gap-1.5">
+              <div className="flex-1 min-w-0 flex gap-2 overflow-x-auto no-scrollbar pb-0.5">
+                {suggestLoading && suggestions.length === 0 && (
+                  <span className="inline-flex items-center gap-1.5 h-10 px-3.5 rounded-full candy-chip text-[12px]">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#f43f8e]" />
+                    Pensando respuestas…
+                  </span>
+                )}
+                {suggestions.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      setInput(item.text);
+                      setSuggestions([]);
+                      window.setTimeout(() => inputRef.current?.focus(), 0);
+                    }}
+                    className="candy-chip inline-flex items-center gap-1.5 h-10 shrink-0 max-w-[80%] px-3.5 rounded-full border text-[12px] font-medium leading-tight cursor-pointer"
+                    title="Tocar para completar el mensaje"
+                  >
+                    {item.kind === 'photo' && (
+                      <Images className="w-3.5 h-3.5 shrink-0 text-[#a855f7]" />
+                    )}
+                    <span className="truncate">{item.text}</span>
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => void requestSuggestions({ force: true })}
+                disabled={suggestLoading || !lastAssistantMsg}
+                className="h-10 w-10 shrink-0 flex items-center justify-center rounded-full candy-chip disabled:opacity-40 cursor-pointer"
+                aria-label="Sugerir otras respuestas"
+                title="Sugerir otras respuestas"
+              >
+                {suggestLoading ? (
+                  <Loader2 className="w-4 h-4 animate-spin text-[#f43f8e]" />
+                ) : (
+                  <RefreshCw className="w-4 h-4" />
+                )}
+              </button>
+            </div>
+          )}
+
+          {/* Input fijo con botón circular */}
+          <div className="flex items-end gap-2">
+            <div className="flex-1 min-w-0 flex items-center gap-1 rounded-[26px] bg-white border border-[#f1e3f3] shadow-[0_6px_24px_rgba(190,110,180,0.14)] pl-4 pr-1.5 py-1.5">
+              <input
+                ref={inputRef}
+                type="text"
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onFocus={() => {
+                  scheduleSuggestions();
+                  window.setTimeout(() => {
+                    inputRef.current?.scrollIntoView({ block: 'nearest' });
+                  }, 250);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleSubmit();
+                  }
+                }}
+                placeholder={`Mensaje a ${character.name}...`}
+                className="flex-1 min-w-0 h-[42px] bg-transparent border-0 px-0 text-[15px] text-[#2d1b33] placeholder:text-[#b7a6bd] focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={handleToggleMic}
+                className={`h-11 w-11 rounded-full flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                  isListening
+                    ? 'bg-red-500 text-white animate-pulse'
+                    : 'text-[#7e3a76] hover:bg-pink-50 hover:text-[#be185d]'
+                }`}
+                aria-label={isListening ? 'Detener dictado' : 'Hablar por micrófono'}
+                title={isListening ? 'Detener dictado' : 'Dictar mensaje'}
+              >
+                {isListening ? (
+                  <MicOff className="w-5 h-5" />
+                ) : (
+                  <Mic className="w-5 h-5" />
+                )}
+              </button>
+            </div>
 
             {isGenerating ? (
               <button
                 type="button"
                 onClick={onStopGeneration}
-                className="h-[44px] w-[44px] rounded-xl bg-red-600/85 text-white hover:bg-red-500 flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+                className="h-12 w-12 rounded-full bg-red-500 text-white hover:bg-red-600 flex items-center justify-center shrink-0 shadow-[0_6px_18px_rgba(239,68,68,0.3)] transition-colors cursor-pointer"
                 aria-label="Detener respuesta"
                 title="Detener"
               >
-                <Square className="w-4 h-4" />
+                <Square className="w-4 h-4 fill-current" />
               </button>
             ) : (
               <button
                 type="button"
                 onClick={handleSubmit}
                 disabled={!input.trim()}
-                className="h-[44px] w-[44px] rounded-xl bg-[#0a0a0c]/70 backdrop-blur-md border border-white/15 text-[#f2f2f2] hover:border-amber-400/70 hover:text-amber-300 disabled:opacity-40 flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+                className="candy-gradient h-12 w-12 rounded-full text-white disabled:opacity-40 disabled:shadow-none flex items-center justify-center shrink-0 shadow-[0_6px_18px_rgba(244,63,142,0.32)] transition-all hover:scale-[1.03] cursor-pointer"
                 aria-label="Enviar mensaje"
                 title="Enviar"
               >
-                <Send className="w-4 h-4" />
+                <Send className="w-5 h-5" />
               </button>
             )}
-
-            {/* Primary microphone button on the far right */}
-            <button
-              type="button"
-              onClick={handleToggleMic}
-              className={`h-[44px] w-[44px] rounded-xl flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
-                isListening
-                  ? 'bg-red-500 text-white animate-pulse'
-                  : 'bg-amber-500 text-[#0a0a0c] hover:bg-amber-400'
-              }`}
-              aria-label={isListening ? 'Detener dictado' : 'Hablar por micrófono'}
-              title={isListening ? 'Detener dictado' : 'Dictar mensaje'}
-            >
-              {isListening ? (
-                <MicOff className="w-5 h-5" />
-              ) : (
-                <Mic className="w-5 h-5" />
-              )}
-            </button>
           </div>
         </div>
+      </div>
 
-        {/* Slide-over Menu Drawer triggered strictly by Capa 2 menu button */}
-        {menuOpen && (
+      {/* Menú: bottom-sheet en móvil, panel lateral en desktop */}
+      {menuOpen && (
+        <div
+          className="absolute inset-0 z-50 bg-[#2d1b33]/35 backdrop-blur-sm flex items-end sm:items-stretch sm:justify-end"
+          onClick={() => {
+            setMenuOpen(false);
+            setEditingLast(false);
+          }}
+        >
           <div
-            className="absolute inset-0 z-50 bg-black/75 backdrop-blur-sm flex justify-end"
-            onClick={() => {
-              setMenuOpen(false);
-              setEditingLast(false);
-            }}
+            className="candy-sheet w-full sm:w-[360px] max-h-[88dvh] sm:max-h-none sm:h-full rounded-t-[28px] sm:rounded-none sm:rounded-l-[28px] flex flex-col overflow-hidden text-[#2d1b33]"
+            onClick={(e) => e.stopPropagation()}
           >
-            <div
-              className="w-[86%] max-w-[340px] h-full bg-[#0a0a0c]/95 border-l border-white/10 flex flex-col overflow-hidden text-[#f2f2f2]"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="h-[44px] px-4 flex items-center justify-between border-b border-white/10 shrink-0">
-                <span className="font-display text-sm font-semibold">Menú</span>
+            <div className="h-[52px] px-4 flex items-center justify-between border-b border-[#f1e3f3] shrink-0">
+              <span className="font-display text-sm font-bold">Opciones</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  setEditingLast(false);
+                }}
+                className="w-10 h-10 rounded-full flex items-center justify-center text-[#8a7891] hover:text-[#2d1b33] hover:bg-pink-50 cursor-pointer"
+                aria-label="Cerrar menú"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4 space-y-5">
+              <div className="space-y-2">
+                <div className="text-[11px] uppercase tracking-wide text-[#a594ab] font-semibold">
+                  Escena y voz
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onToggleAutoPlay()}
+                    className={`flex items-center gap-2 px-3 py-2 text-xs font-medium rounded-2xl border cursor-pointer ${
+                      ttsConfig.autoPlay
+                        ? 'border-pink-200 bg-[#fdf2fa] text-[#be185d]'
+                        : 'border-[#f1e3f3] bg-white text-[#5c4a64]'
+                    }`}
+                  >
+                    {ttsConfig.autoPlay ? (
+                      <Volume2 className="w-4 h-4" />
+                    ) : (
+                      <VolumeX className="w-4 h-4" />
+                    )}
+                    <span>{ttsConfig.autoPlay ? 'Voz auto: Sí' : 'Voz auto: No'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      openPortraitVisor();
+                    }}
+                    className="min-h-[44px] flex items-center gap-2 px-3 py-2 text-xs font-medium rounded-2xl border border-[#f1e3f3] bg-white text-[#5c4a64] hover:border-pink-200 cursor-pointer"
+                  >
+                    <Maximize2 className="w-4 h-4 text-[#a855f7]" />
+                    <span>Ver foto</span>
+                  </button>
+
+                  {onOpenGallery && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onOpenGallery();
+                      }}
+                      className="min-h-[44px] flex items-center gap-2 px-3 py-2 text-xs font-medium rounded-2xl border border-[#f1e3f3] bg-white text-[#5c4a64] hover:border-pink-200 cursor-pointer"
+                    >
+                      <Images className="w-4 h-4 text-[#a855f7]" />
+                      <span>Galería</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onContinue();
+                    }}
+                    disabled={isGenerating}
+                    className="min-h-[44px] flex items-center gap-2 px-3 py-2 text-xs font-medium rounded-2xl border border-[#f1e3f3] bg-white text-[#5c4a64] hover:border-pink-200 disabled:opacity-40 cursor-pointer"
+                  >
+                    <Sparkles className="w-4 h-4 text-[#a855f7]" />
+                    <span>Continuar</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (lastAssistantMsg) {
+                        setMenuOpen(false);
+                        onRegenerateMessage(lastAssistantMsg.id);
+                      }
+                    }}
+                    disabled={!lastAssistantMsg || isGenerating}
+                    className="min-h-[44px] flex items-center gap-2 px-3 py-2 text-xs font-medium rounded-2xl border border-[#f1e3f3] bg-white text-[#5c4a64] hover:border-pink-200 disabled:opacity-40 cursor-pointer"
+                  >
+                    <RotateCcw className="w-4 h-4" />
+                    <span>Regenerar</span>
+                  </button>
+                </div>
+
+                {mediaAvailable && (onGeneratePhoto || onGenerateVideo) && (
+                  <div className="space-y-2 pt-1">
+                    <div className="text-[11px] uppercase tracking-wide text-[#a594ab] font-semibold">
+                      Medios
+                    </div>
+
+                    {onGeneratePhoto && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          onGeneratePhoto();
+                        }}
+                        disabled={generatingPhoto}
+                        className="w-full min-h-[44px] flex items-center justify-center gap-2 px-3 py-2 text-sm font-semibold rounded-2xl candy-gradient text-white disabled:opacity-40 cursor-pointer"
+                      >
+                        {generatingPhoto ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <Wand2 className="w-4 h-4" />
+                        )}
+                        <span>{generatingPhoto ? 'Sacando la foto...' : 'Mandame una foto'}</span>
+                      </button>
+                    )}
+
+                    {onGenerateVideo && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          onGenerateVideo();
+                        }}
+                        disabled={generatingVideo || Boolean(mediaJobLabel)}
+                        className="w-full min-h-[44px] flex items-center justify-center gap-2 px-3 py-2 text-sm font-semibold rounded-2xl border border-pink-200 bg-[#fdf2fa] text-[#be185d] hover:bg-pink-100 disabled:opacity-40 cursor-pointer"
+                      >
+                        {generatingVideo ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <Video className="w-4 h-4" />
+                        )}
+                        <span>
+                          {generatingVideo
+                            ? `Grabando video... ${mediaJobElapsed}s`
+                            : 'Grabame un video'}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {lastAssistantMsg && activeAudioCacheKey && lastAssistantCleanText && (
+                  <div className="flex items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (audioState.activeMessageId === activeAudioCacheKey) {
+                          onTogglePauseAudio();
+                        } else {
+                          onPlayMessageAudio(activeAudioCacheKey, lastAssistantCleanText);
+                        }
+                      }}
+                      className="min-h-[44px] flex-1 flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold rounded-2xl candy-gradient text-white cursor-pointer"
+                    >
+                      {isSpeaking ? (
+                        <Pause className="w-4 h-4" />
+                      ) : (
+                        <Play className="w-4 h-4" />
+                      )}
+                      <span>{isSpeaking ? 'Pausar voz' : 'Escuchar último'}</span>
+                    </button>
+
+                    {audioState.activeMessageId && (
+                      <button
+                        type="button"
+                        onClick={onStopAudio}
+                        className="p-2.5 rounded-2xl border border-[#f1e3f3] bg-white hover:bg-pink-50 cursor-pointer"
+                        aria-label="Detener audio"
+                      >
+                        <Square className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {lastMessage && !editingLast && (
+                  <div className="flex items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditDraft(
+                          stripEstadoForDisplay(
+                            lastMessage.swipes[lastMessage.swipeIndex] ?? ''
+                          )
+                        );
+                        setEditingLast(true);
+                      }}
+                      className="flex-1 min-h-[44px] flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-2xl border border-[#f1e3f3] bg-white text-[#5c4a64] hover:border-pink-200 cursor-pointer"
+                    >
+                      <Edit3 className="w-4 h-4" />
+                      <span>Editar último</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onDeleteMessage(lastMessage.id);
+                        setMenuOpen(false);
+                      }}
+                      disabled={isGenerating}
+                      className="min-h-[44px] flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-2xl border border-rose-200 bg-rose-50 text-rose-600 hover:bg-rose-100 disabled:opacity-40 cursor-pointer"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                      <span>Borrar</span>
+                    </button>
+                  </div>
+                )}
+
+                {editingLast && lastMessage && (
+                  <div className="space-y-2 pt-1">
+                    <textarea
+                      value={editDraft}
+                      onChange={(e) => setEditDraft(e.target.value)}
+                      rows={3}
+                      className="w-full rounded-2xl bg-[#fdf8fc] border border-[#f1e3f3] px-3 py-2 text-xs text-[#2d1b33] focus:outline-none focus:border-pink-300"
+                    />
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onEditMessage(lastMessage.id, editDraft);
+                          setEditingLast(false);
+                        }}
+                        className="flex items-center gap-1 px-3 py-2 text-xs font-semibold rounded-full candy-gradient text-white cursor-pointer"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        <span>Guardar</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingLast(false)}
+                        className="px-3 py-2 text-xs font-medium rounded-full bg-[#fdf2fa] text-[#5c4a64] cursor-pointer"
+                      >
+                        Cancelar
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 <button
                   type="button"
                   onClick={() => {
                     setMenuOpen(false);
-                    setEditingLast(false);
+                    onResetChat();
                   }}
-                  className="p-1.5 rounded-lg text-[#f2f2f2]/75 hover:text-white hover:bg-white/10 cursor-pointer"
-                  aria-label="Cerrar menú"
+                  disabled={isGenerating}
+                  className="w-full min-h-[44px] flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium rounded-2xl border border-[#f1e3f3] bg-white text-[#5c4a64] hover:border-pink-200 disabled:opacity-40 cursor-pointer"
                 >
-                  <X className="w-4 h-4" />
+                  <RotateCcw className="w-4 h-4" />
+                  <span>Reiniciar escena</span>
                 </button>
-              </div>
 
-              <div className="flex-1 overflow-y-auto p-4 space-y-5">
-                {/* Scene Controls */}
-                <div className="space-y-2">
-                  <div className="text-xs text-[#f2f2f2]/55 font-medium">
-                    Escena y voz ({character.name})
-                  </div>
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onToggleAutoPlay();
-                      }}
-                      className={`flex items-center gap-2 px-3 py-2 text-xs rounded-lg border cursor-pointer ${
-                        ttsConfig.autoPlay
-                          ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
-                          : 'border-white/10 bg-white/5 text-[#f2f2f2]/85'
-                      }`}
-                    >
-                      {ttsConfig.autoPlay ? (
-                        <Volume2 className="w-3.5 h-3.5" />
-                      ) : (
-                        <VolumeX className="w-3.5 h-3.5" />
-                      )}
-                      <span>{ttsConfig.autoPlay ? 'Voz auto: Sí' : 'Voz auto: No'}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMenuOpen(false);
-                        openPortraitVisor();
-                      }}
-                      className="flex items-center gap-2 px-3 py-2 text-xs rounded-lg border border-white/10 bg-white/5 text-[#f2f2f2]/85 hover:border-amber-400/50 cursor-pointer"
-                    >
-                      <Maximize2 className="w-3.5 h-3.5 text-amber-400" />
-                      <span>Ver foto</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMenuOpen(false);
-                        onContinue();
-                      }}
-                      disabled={isGenerating}
-                      className="flex items-center gap-2 px-3 py-2 text-xs rounded-lg border border-white/10 bg-white/5 text-[#f2f2f2]/85 hover:border-amber-400/50 disabled:opacity-40 cursor-pointer"
-                    >
-                      <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-                      <span>Continuar</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (lastAssistantMsg) {
-                          setMenuOpen(false);
-                          onRegenerateMessage(lastAssistantMsg.id);
-                        }
-                      }}
-                      disabled={!lastAssistantMsg || isGenerating}
-                      className="flex items-center gap-2 px-3 py-2 text-xs rounded-lg border border-white/10 bg-white/5 text-[#f2f2f2]/85 hover:border-amber-400/50 disabled:opacity-40 cursor-pointer"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                      <span>Regenerar</span>
-                    </button>
-                  </div>
-
-                  {onGeneratePhoto && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMenuOpen(false);
-                        onGeneratePhoto();
-                      }}
-                      disabled={generatingPhoto}
-                      className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium rounded-lg border border-amber-500/40 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25 disabled:opacity-40 cursor-pointer"
-                    >
-                      {generatingPhoto ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <Wand2 className="w-3.5 h-3.5" />
-                      )}
-                      <span>
-                        {generatingPhoto ? 'Generando foto...' : 'Generar foto de escena'}
-                      </span>
-                    </button>
-                  )}
-
-                  {lastAssistantMsg && activeAudioCacheKey && lastAssistantCleanText && (
-                    <div className="flex items-center gap-2 pt-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (audioState.activeMessageId === activeAudioCacheKey) {
-                            onTogglePauseAudio();
-                          } else {
-                            onPlayMessageAudio(activeAudioCacheKey, lastAssistantCleanText);
-                          }
-                        }}
-                        className="flex-1 flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium rounded-lg bg-amber-500 text-[#0a0a0c] hover:bg-amber-400 cursor-pointer"
-                      >
-                        {isSpeaking ? (
-                          <Pause className="w-3.5 h-3.5" />
-                        ) : (
-                          <Play className="w-3.5 h-3.5" />
-                        )}
-                        <span>{isSpeaking ? 'Pausar voz' : 'Escuchar último'}</span>
-                      </button>
-
-                      {audioState.activeMessageId && (
-                        <button
-                          type="button"
-                          onClick={onStopAudio}
-                          className="p-2 rounded-lg border border-white/15 bg-white/5 hover:bg-white/10 cursor-pointer"
-                          aria-label="Detener audio"
-                        >
-                          <Square className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Edit/Delete latest message from menu */}
-                  {lastMessage && !editingLast && (
-                    <div className="flex items-center gap-2 pt-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditDraft(
-                            stripEstadoForDisplay(
-                              lastMessage.swipes[lastMessage.swipeIndex] ?? ''
-                            )
-                          );
-                          setEditingLast(true);
-                        }}
-                        className="flex-1 flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs rounded-lg border border-white/10 bg-white/5 text-[#f2f2f2]/80 hover:text-white cursor-pointer"
-                      >
-                        <Edit3 className="w-3.5 h-3.5" />
-                        <span>Editar último</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onDeleteMessage(lastMessage.id);
-                          setMenuOpen(false);
-                        }}
-                        disabled={isGenerating}
-                        className="flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs rounded-lg border border-white/10 bg-white/5 text-red-300 hover:bg-red-950/40 disabled:opacity-40 cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>Borrar</span>
-                      </button>
-                    </div>
-                  )}
-
-                  {editingLast && lastMessage && (
-                    <div className="space-y-2 pt-1">
-                      <textarea
-                        value={editDraft}
-                        onChange={(e) => setEditDraft(e.target.value)}
-                        rows={3}
-                        className="w-full rounded-lg bg-black/70 border border-white/15 px-3 py-2 text-xs text-[#f2f2f2] focus:outline-none focus:border-amber-400"
-                      />
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onEditMessage(lastMessage.id, editDraft);
-                            setEditingLast(false);
-                          }}
-                          className="flex items-center gap-1 px-3 py-1.5 text-xs font-medium rounded-lg bg-amber-500 text-[#0a0a0c] cursor-pointer"
-                        >
-                          <Check className="w-3.5 h-3.5" />
-                          <span>Guardar</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setEditingLast(false)}
-                          className="px-3 py-1.5 text-xs rounded-lg bg-white/10 text-[#f2f2f2] cursor-pointer"
-                        >
-                          Cancelar
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
+                {onDeleteConversation && (
                   <button
                     type="button"
                     onClick={() => {
                       setMenuOpen(false);
-                      onResetChat();
+                      onDeleteConversation();
                     }}
                     disabled={isGenerating}
-                    className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs rounded-lg border border-white/10 bg-white/5 text-[#f2f2f2]/80 hover:text-white disabled:opacity-40 cursor-pointer"
+                    className="w-full min-h-[44px] flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium rounded-2xl border border-rose-200 bg-rose-50 text-rose-600 hover:bg-rose-100 disabled:opacity-40 cursor-pointer"
                   >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    <span>Reiniciar escena</span>
+                    <Trash2 className="w-4 h-4" />
+                    <span>Borrar conversación</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] uppercase tracking-wide text-[#a594ab] font-semibold">
+                    Personajes
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onCreateCharacter();
+                    }}
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#f43f8e] hover:text-[#be185d] cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Nuevo</span>
                   </button>
                 </div>
-
-                {/* Characters Switcher */}
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs text-[#f2f2f2]/55 font-medium">
-                      Personajes
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMenuOpen(false);
-                        onCreateCharacter();
-                      }}
-                      className="inline-flex items-center gap-1 text-xs text-amber-400 hover:text-amber-300 cursor-pointer"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>Nuevo</span>
-                    </button>
-                  </div>
-                  <div className="space-y-1 max-h-48 overflow-y-auto pr-1">
-                    {characters.map((c) => {
-                      const active = c.id === character.id;
-                      return (
-                        <button
-                          key={c.id}
-                          type="button"
-                          onClick={() => {
-                            onSelectCharacter(c.id);
-                            setMenuOpen(false);
-                          }}
-                          className={`w-full flex items-center gap-2.5 p-2 rounded-lg text-left transition-colors cursor-pointer ${
-                            active
-                              ? 'bg-amber-500/15 border border-amber-500/40'
-                              : 'hover:bg-white/5 border border-transparent'
-                          }`}
-                        >
-                          <Avatar src={c.avatar} name={c.name} size="header" />
-                          <div className="min-w-0 flex-1">
-                            <div className="text-xs font-medium text-[#f2f2f2] truncate">
-                              {c.name}
-                            </div>
-                            <div className="text-[11px] text-[#f2f2f2]/55 truncate">
-                              {c.tagline}
-                            </div>
+                <div className="space-y-1 max-h-48 overflow-y-auto pr-1">
+                  {characters.map((c) => {
+                    const active = c.id === character.id;
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => {
+                          onSelectCharacter(c.id);
+                          setMenuOpen(false);
+                        }}
+                        className={`w-full flex items-center gap-2.5 p-2 rounded-2xl text-left transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-[#fdf2fa] border border-pink-200'
+                            : 'hover:bg-pink-50/60 border border-transparent'
+                        }`}
+                      >
+                        <Avatar src={c.avatar} name={c.name} size="header" online />
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-semibold text-[#2d1b33] truncate">
+                            {c.name}
                           </div>
-                        </button>
-                      );
-                    })}
-                  </div>
+                          <div className="text-[11px] text-[#8a7891] truncate">
+                            {c.tagline}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
+              </div>
 
-                {/* Settings & Workspace Navigation */}
-                <div className="space-y-1.5 pt-2 border-t border-white/10">
+              <div className="space-y-1.5 pt-2 border-t border-[#f1e3f3]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onOpenConfigModal('profile');
+                  }}
+                  className="w-full min-h-[44px] flex items-center gap-2.5 px-3 py-2 text-xs font-medium rounded-2xl hover:bg-pink-50 text-[#3b2742] cursor-pointer"
+                >
+                  <User className="w-4 h-4 text-[#a855f7]" />
+                  <span>Tu perfil ({userPersona.name})</span>
+                </button>
+                {onAutodetectModel && (
                   <button
                     type="button"
+                    disabled={autodetectingModel}
                     onClick={() => {
                       setMenuOpen(false);
-                      onOpenConfigModal('profile');
+                      setAutodetectBanner(null);
+                      void onAutodetectModel()
+                        .then((res) => {
+                          setAutodetectBanner(res.summary);
+                        })
+                        .catch((err) => {
+                          setAutodetectBanner(
+                            err instanceof Error
+                              ? err.message
+                              : 'No se pudo autodetectar.'
+                          );
+                        });
                     }}
-                    className="w-full flex items-center gap-2.5 px-3 py-2 text-xs rounded-lg hover:bg-white/5 text-[#f2f2f2] cursor-pointer"
+                    className="w-full min-h-[44px] flex items-center gap-2.5 px-3 py-2 text-xs font-semibold rounded-2xl bg-[#fdf2fa] border border-pink-200 text-[#be185d] hover:bg-pink-100 disabled:opacity-50 cursor-pointer"
                   >
-                    <User className="w-4 h-4 text-amber-400" />
-                    <span>Tu perfil ({userPersona.name})</span>
-                  </button>
-                  {onAutodetectModel && (
-                    <button
-                      type="button"
-                      disabled={autodetectingModel}
-                      onClick={() => {
-                        setMenuOpen(false);
-                        setAutodetectBanner(null);
-                        void onAutodetectModel()
-                          .then((res) => {
-                            setAutodetectBanner(res.summary);
-                          })
-                          .catch((err) => {
-                            setAutodetectBanner(
-                              err instanceof Error
-                                ? err.message
-                                : 'No se pudo autodetectar.'
-                            );
-                          });
-                      }}
-                      className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-semibold rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-300 hover:bg-amber-500/25 disabled:opacity-50 cursor-pointer"
-                    >
-                      {autodetectingModel ? (
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                      ) : (
-                        <Sparkles className="w-4 h-4 text-amber-400" />
-                      )}
-                      <span>
-                        {autodetectingModel
-                          ? 'Autodetectando completador...'
-                          : 'Autodetectar completador'}
-                      </span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      onOpenConfigModal('models');
-                    }}
-                    className="w-full flex items-center gap-2.5 px-3 py-2 text-xs rounded-lg hover:bg-white/5 text-[#f2f2f2] cursor-pointer"
-                  >
-                    <Settings className="w-4 h-4 text-amber-400" />
+                    {autodetectingModel ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Sparkles className="w-4 h-4 text-[#a855f7]" />
+                    )}
                     <span>
-                      Configurar (
-                      {chatConfig.provider === 'gemini'
-                        ? chatConfig.geminiModel || 'Gemini'
-                        : chatConfig.customModel || 'modelo'}
-                      )
+                      {autodetectingModel
+                        ? 'Autodetectando completador...'
+                        : 'Autodetectar completador'}
                     </span>
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      onNavigateTab('characters');
-                    }}
-                    className="w-full flex items-center gap-2.5 px-3 py-2 text-xs rounded-lg hover:bg-white/5 text-[#f2f2f2] cursor-pointer"
-                  >
-                    <Users className="w-4 h-4 text-[#f2f2f2]/70" />
-                    <span>Personajes y Voz</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      onNavigateTab('worlds');
-                    }}
-                    className="w-full flex items-center gap-2.5 px-3 py-2 text-xs rounded-lg hover:bg-white/5 text-[#f2f2f2] cursor-pointer"
-                  >
-                    <Globe className="w-4 h-4 text-[#f2f2f2]/70" />
-                    <span>Mundos</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      onOpenChatSettings();
-                    }}
-                    className="w-full flex items-center gap-2.5 px-3 py-2 text-xs rounded-lg hover:bg-white/5 text-[#f2f2f2] cursor-pointer"
-                  >
-                    <Sliders className="w-4 h-4 text-[#f2f2f2]/70" />
-                    <span>Motores (Llama / SD / Voz) y Backup</span>
-                  </button>
-                </div>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onOpenConfigModal('models');
+                  }}
+                  className="w-full min-h-[44px] flex items-center gap-2.5 px-3 py-2 text-xs font-medium rounded-2xl hover:bg-pink-50 text-[#3b2742] cursor-pointer"
+                >
+                  <Settings className="w-4 h-4 text-[#a855f7]" />
+                  <span>
+                    Configurar (
+                    {chatConfig.customModel || 'modelo'}
+                    )
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onNavigateTab('characters');
+                  }}
+                  className="w-full min-h-[44px] flex items-center gap-2.5 px-3 py-2 text-xs font-medium rounded-2xl hover:bg-pink-50 text-[#3b2742] cursor-pointer"
+                >
+                  <Users className="w-4 h-4 text-[#8a7891]" />
+                  <span>Personajes y Voz</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onNavigateTab('worlds');
+                  }}
+                  className="w-full min-h-[44px] flex items-center gap-2.5 px-3 py-2 text-xs font-medium rounded-2xl hover:bg-pink-50 text-[#3b2742] cursor-pointer"
+                >
+                  <Globe className="w-4 h-4 text-[#8a7891]" />
+                  <span>Mundos</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onOpenChatSettings();
+                  }}
+                  className="w-full min-h-[44px] flex items-center gap-2.5 px-3 py-2 text-xs font-medium rounded-2xl hover:bg-pink-50 text-[#3b2742] cursor-pointer"
+                >
+                  <Sliders className="w-4 h-4 text-[#8a7891]" />
+                  <span>Motores y Backup</span>
+                </button>
               </div>
             </div>
           </div>
-        )}
-      </div>
+        </div>
+      )}
 
-      {/* Fullscreen Visor (fallback if not controlled by App) */}
+      {/* Fullscreen Visor (fallback si no lo controla App) */}
       {!onOpenAvatarVisor && (
         <FullscreenImageVisor
           isOpen={isPortraitVisorOpen}

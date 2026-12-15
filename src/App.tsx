@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Menu, Plus, Search, Settings, X } from 'lucide-react';
+import { BookOpen, Menu, MessageCircle, Plus, Search, Settings, SlidersHorizontal, Trash2, Upload, Users, X } from 'lucide-react';
 import type {
   AutodetectChatResponse,
   CharacterCard,
@@ -7,7 +7,10 @@ import type {
   ChatModelConfig,
   ChatSession,
   ImageGenConfig,
+  MediaJobState,
+  MediaProviderStatus,
   MotorPresetCollection,
+  PromptProfilesFile,
   SceneState,
   ServerConfigInfo,
   TtsConfig,
@@ -37,6 +40,7 @@ import { LorebookView } from './components/LorebookView';
 import { SettingsView } from './components/SettingsView';
 import { ConfigMenuModal, type ConfigTabId } from './components/ConfigMenuModal';
 import { FullscreenImageVisor } from './components/FullscreenImageVisor';
+import { PhotoGalleryModal } from './components/PhotoGalleryModal';
 import {
   applyTavernMacros,
   buildUnifiedBundle,
@@ -67,6 +71,8 @@ import {
   migrateUserProfile,
   normalizeChatBaseUrl,
   parseEstadoBlock,
+  parsePhotoRequest,
+  parseVideoRequest,
   serializeChatMessageForModel,
   stripEstadoForDisplay,
 } from './utils/roleplayCore';
@@ -87,6 +93,31 @@ const STORAGE_KEYS = {
   imageConfig: 'stv_v2_image_config',
   motorPresets: 'stv_v2_motor_presets',
 };
+
+function normalizeMediaProvider(value: unknown): ChatModelConfig['mediaProvider'] {
+  return value === 'legacy' || value === 'local-slideshow' ? value : 'local';
+}
+
+async function avatarToDataUrl(avatar?: string): Promise<string | undefined> {
+  const raw = (avatar || '').trim();
+  if (!raw) return undefined;
+  if (raw.startsWith('data:image/')) return raw;
+  try {
+    const res = await fetch(raw);
+    if (!res.ok) return /^https?:\/\//i.test(raw) ? raw : undefined;
+    const blob = await res.blob();
+    if (!blob.type.startsWith('image/')) return /^https?:\/\//i.test(raw) ? raw : undefined;
+    return await new Promise<string | undefined>((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () =>
+        resolve(typeof reader.result === 'string' ? reader.result : undefined);
+      reader.onerror = () => resolve(undefined);
+      reader.readAsDataURL(blob);
+    });
+  } catch {
+    return /^https?:\/\//i.test(raw) ? raw : undefined;
+  }
+}
 
 function readStored<T>(key: string, fallback: T): T {
   try {
@@ -114,7 +145,14 @@ function buildInitialGreeting(
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('chat');
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [galleryOpen, setGalleryOpen] = useState(false);
+  const [galleryCharId, setGalleryCharId] = useState<string | null>(null);
+  const [galleryRefresh, setGalleryRefresh] = useState(0);
   const [charSearch, setCharSearch] = useState('');
+  const importCardInputRef = useRef<HTMLInputElement | null>(null);
+  const [importStatus, setImportStatus] = useState<
+    { kind: 'ok' | 'error'; text: string } | null
+  >(null);
 
   const [characters, setCharacters] = useState<CharacterCard[]>(() =>
     readStored(STORAGE_KEYS.characters, PRESET_CHARACTERS)
@@ -142,22 +180,25 @@ export default function App() {
   const [chatConfig, setChatConfig] = useState<ChatModelConfig>(() => {
     const stored = readStored(STORAGE_KEYS.chatConfig, DEFAULT_CHAT_CONFIG);
     const cleanBase = normalizeChatBaseUrl(stored.customBaseUrl || '');
-    const provider = stored.provider === 'gemini' ? 'gemini' : 'custom';
     return {
       ...DEFAULT_CHAT_CONFIG,
       ...stored,
-      provider,
-      geminiModel:
-        stored.geminiModel === 'gemini-3.1-flash-lite' ||
-        stored.geminiModel === 'gemini-3.5-flash-lite'
-          ? stored.geminiModel
-          : 'gemini-4-hydrogen',
+      provider: 'custom',
       customBaseUrl: cleanBase || 'http://127.0.0.1:11434',
       customModel: (stored.customModel || '').trim() || 'llama3.2:3b',
       photoRandomChance:
         typeof stored.photoRandomChance === 'number'
           ? stored.photoRandomChance
           : DEFAULT_PHOTO_RANDOM_CHANCE,
+      mediaMode:
+        stored.mediaMode === 'off' ||
+        stored.mediaMode === 'video' ||
+        stored.mediaMode === 'both'
+          ? stored.mediaMode
+          : 'image',
+      mediaProvider: normalizeMediaProvider(stored.mediaProvider),
+      videoEndpointUrl: (stored.videoEndpointUrl || '').trim(),
+      adultMode: stored.adultMode === true,
     };
   });
   const [imageConfig, setImageConfig] = useState<ImageGenConfig>(() => ({
@@ -182,6 +223,11 @@ export default function App() {
   const [avatarVisorOpen, setAvatarVisorOpen] = useState(false);
   const [isGenerating, setIsGenerating] = useState(false);
   const [generatingPhoto, setGeneratingPhoto] = useState(false);
+  const [generatingVideo, setGeneratingVideo] = useState(false);
+  const [mediaJobLabel, setMediaJobLabel] = useState<string | null>(null);
+  const [mediaJobElapsed, setMediaJobElapsed] = useState(0);
+  const [promptProfiles, setPromptProfiles] = useState<PromptProfilesFile | null>(null);
+  const [mediaStatus, setMediaStatus] = useState<MediaProviderStatus | null>(null);
   const [autodetectingModel, setAutodetectingModel] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
   const [serverHydrated, setServerHydrated] = useState(false);
@@ -399,18 +445,18 @@ export default function App() {
           if (savedMotorPresets) {
             setMotorPresets((prev) =>
               mergeMotorPresetCollection({
-                chatPresets: [
-                  ...(savedMotorPresets.chatPresets || []),
-                  ...prev.chatPresets.filter((p) => !p.isBuiltin),
-                ],
-                imagePresets: [
-                  ...(savedMotorPresets.imagePresets || []),
-                  ...prev.imagePresets.filter((p) => !p.isBuiltin),
-                ],
-                ttsPresets: [
-                  ...(savedMotorPresets.ttsPresets || []),
-                  ...prev.ttsPresets.filter((p) => !p.isBuiltin),
-                ],
+                chatPresets:
+                  savedMotorPresets.chatPresets?.length
+                    ? savedMotorPresets.chatPresets
+                    : prev.chatPresets,
+                imagePresets:
+                  savedMotorPresets.imagePresets?.length
+                    ? savedMotorPresets.imagePresets
+                    : prev.imagePresets,
+                ttsPresets:
+                  savedMotorPresets.ttsPresets?.length
+                    ? savedMotorPresets.ttsPresets
+                    : prev.ttsPresets,
               })
             );
           }
@@ -464,16 +510,8 @@ export default function App() {
           }
 
           const resolveHydratedProvider = (
-            savedProvider?: string
-          ): 'gemini' | 'custom' => {
-            if (savedProvider === 'gemini' && configData?.hasGeminiKey) {
-              return 'gemini';
-            }
-            if (savedProvider === 'custom') {
-              return 'custom';
-            }
-            return 'custom';
-          };
+            _savedProvider?: string
+          ): 'custom' => 'custom';
 
           if (hydratedStudio && configData?.studioConfig) {
             const activeParams = hydratedStudio.models[hydratedStudio.active_model];
@@ -516,6 +554,10 @@ export default function App() {
                   activePrompt?.post_history_instructions ??
                   savedChat?.postHistoryNote ??
                   prev.postHistoryNote,
+                mediaMode: savedChat?.mediaMode ?? prev.mediaMode ?? 'image',
+                mediaProvider: normalizeMediaProvider(savedChat?.mediaProvider ?? prev.mediaProvider),
+                videoEndpointUrl:
+                  savedChat?.videoEndpointUrl ?? prev.videoEndpointUrl ?? '',
               };
             });
           } else if (savedChat) {
@@ -541,6 +583,10 @@ export default function App() {
                   prev.customModel ||
                   configData?.defaultCustomModel ||
                   'llama3.2:3b',
+                mediaMode: savedChat.mediaMode ?? prev.mediaMode ?? 'image',
+                mediaProvider: normalizeMediaProvider(savedChat.mediaProvider ?? prev.mediaProvider),
+                videoEndpointUrl:
+                  savedChat.videoEndpointUrl ?? prev.videoEndpointUrl ?? '',
               };
             });
           } else if (configData) {
@@ -727,7 +773,6 @@ export default function App() {
         ? {
             ...chatConfig,
             provider: chatPreset.provider,
-            ...(chatPreset.geminiModel ? { geminiModel: chatPreset.geminiModel } : {}),
             ...(chatPreset.customBaseUrl !== undefined
               ? { customBaseUrl: chatPreset.customBaseUrl }
               : {}),
@@ -937,18 +982,15 @@ export default function App() {
         [...historyForPrompt].reverse().find((m) => m.role === 'user')?.swipeIndex ?? 0
       ] ?? '';
 
-    const isGeminiProvider = effectiveChat.provider === 'gemini';
     const customBaseUrl = normalizeChatBaseUrl(effectiveChat.customBaseUrl);
     const isOR = isOpenRouterEndpoint(customBaseUrl);
     const rawChatModel = effectiveChat.customModel.trim();
     const rawStudioModel = studioConfig.active_model.trim();
-    const modelName = isGeminiProvider
-      ? effectiveChat.geminiModel || 'gemini-4-hydrogen'
-      : isOR
-        ? rawChatModel && rawChatModel !== 'qwen-uncensored'
-          ? rawChatModel
-          : DEFAULT_OPENROUTER_MODEL
-        : rawChatModel || rawStudioModel || 'qwen-uncensored';
+    const modelName = isOR
+      ? rawChatModel && rawChatModel !== 'qwen-uncensored'
+        ? rawChatModel
+        : DEFAULT_OPENROUTER_MODEL
+      : rawChatModel || rawStudioModel || 'qwen-uncensored';
     const modelParams =
       studioConfig.models[modelName] ?? studioConfig.models[rawStudioModel];
     const charPrompt = studioConfig.prompts[char.id];
@@ -966,10 +1008,11 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
         body: JSON.stringify({
-          provider: effectiveChat.provider,
+          provider: 'custom',
           model: modelName,
           customBaseUrl,
-          allowFallback: effectiveChat.provider === 'gemini',
+          allowFallback: false,
+          adultMode: effectiveChat.adultMode === true,
           openrouterPreset: effectiveChat.openrouterPreset,
           temperature: modelParams?.temperature ?? effectiveChat.temperature,
           maxTokens: modelParams?.max_tokens ?? effectiveChat.maxTokens,
@@ -982,10 +1025,10 @@ export default function App() {
           seed: modelParams?.seed,
           stop: resolvedStops.length > 0 ? resolvedStops : undefined,
           globalSystemPrompt:
-            charPrompt?.system_prompt ?? chatConfig.globalSystemPrompt,
+            charPrompt?.system_prompt ?? effectiveChat.globalSystemPrompt,
           postHistoryNote:
             charPrompt?.post_history_instructions ??
-            chatConfig.postHistoryNote ??
+            effectiveChat.postHistoryNote ??
             CAMI_POST_HISTORY_NOTE,
           continueMode: Boolean(continueMode),
           character: {
@@ -994,6 +1037,8 @@ export default function App() {
             personality: char.personality,
             scenario: char.scenario,
             exampleDialogue: char.exampleDialogue,
+            exampleDialogs: char.exampleDialogs ?? char.exampleDialogue,
+            authorNote: char.authorNote,
             systemPrompt: char.systemPrompt,
           },
           userPersona: {
@@ -1109,6 +1154,9 @@ export default function App() {
           chatConfig.photoRandomChance ?? DEFAULT_PHOTO_RANDOM_CHANCE,
       });
 
+      const explicitPhotoRequest =
+        !parseVideoRequest(lastUserMessage).isVideoRequest &&
+        parsePhotoRequest(lastUserMessage).isPhotoRequest;
       const nextScene = advanceSceneStateAfterTurn({
         prevState: currentScene,
         userText: lastUserMessage,
@@ -1141,44 +1189,116 @@ export default function App() {
         void handlePlayMessageAudio(cacheKey, cleanFinalText, char);
       }
 
-      // Block 5: Trigger photo independently when cooldown allows (8 turns minimum)
-      if (triggerEval.shouldTrigger && triggerEval.trigger) {
-        const photoTrigger = triggerEval.trigger;
-        void apiFetch('/api/photos/generate', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            character: char,
-            sceneState: nextScene,
-            trigger: photoTrigger,
-            imageConfig: effectiveImage,
-          }),
-        })
-          .then((res) => (res.ok ? res.json() : null))
-          .then(
-            (data: { ok?: boolean; skipped?: boolean; photo?: ChatMessage['photo'] } | null) => {
-              if (!data?.ok || !data.photo) return;
-              const photoData = data.photo;
-              const photoMsg: ChatMessage = {
-                id: `msg-photo-${Date.now().toString(36)}`,
-                role: 'assistant',
-                type: 'photo',
-                photo: photoData,
-                swipes: [photoData.caption || ''],
-                swipeIndex: 0,
-                timestamp: Date.now(),
-              };
-              updateSessionMessages(char.id, (prev) => [...prev, photoMsg]);
-              void handleSaveSceneState({
-                ...nextScene,
-                hasSentPhotoBefore: true,
-                turnsSinceLastPhoto: 0,
-              });
-            }
+      // Block 5: Medios (imagen y/o video) segun mediaMode. El default sigue
+      // siendo 'image'; 'off' no dispara nada y 'both' pide foto y video.
+      const mediaMode = effectiveChat.mediaMode ?? 'image';
+      const wantsImage = mediaMode === 'image' || mediaMode === 'both';
+      const wantsVideo = mediaMode === 'video' || mediaMode === 'both';
+      if (
+        (wantsImage || wantsVideo) &&
+        triggerEval.shouldTrigger &&
+        triggerEval.trigger
+      ) {
+        const mediaTrigger = triggerEval.trigger;
+
+        if (wantsImage && !explicitPhotoRequest) {
+          const autoLegacy = effectiveChat.mediaProvider === 'legacy';
+          const autoProfile = promptProfiles?.profiles?.find(
+            (profile) => profile.id === effectiveChat.promptProfile
+          );
+          void avatarToDataUrl(char.avatar).then((avatarDataUrl) =>
+            apiFetch(
+              autoLegacy ? '/api/photos/generate' : '/api/image/generate',
+              {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  character: char,
+                  sceneState: nextScene,
+                  trigger: mediaTrigger,
+                  imageConfig: effectiveImage,
+                  mediaProvider: autoLegacy ? 'legacy' : 'local',
+                  promptProfile: effectiveChat.promptProfile,
+                  mediaStyle: autoProfile?.mediaStyle,
+                  adultMode: effectiveChat.adultMode === true,
+                  image: avatarDataUrl,
+                  strength: 0.45,
+                }),
+              }
+            )
           )
-          .catch(() => {
-            // Photo generation failed cleanly without breaking chat flow
-          });
+            .then((res) => (res.ok ? res.json() : null))
+            .then(
+              (data: { ok?: boolean; skipped?: boolean; photo?: ChatMessage['photo'] } | null) => {
+                if (!data?.ok || !data.photo) return;
+                const photoData = data.photo;
+                const photoMsg: ChatMessage = {
+                  id: `msg-photo-${Date.now().toString(36)}`,
+                  role: 'assistant',
+                  type: 'photo',
+                  photo: photoData,
+                  swipes: [photoData.caption || ''],
+                  swipeIndex: 0,
+                  timestamp: Date.now(),
+                };
+                updateSessionMessages(char.id, (prev) => [...prev, photoMsg]);
+                void handleSaveSceneState({
+                  ...nextScene,
+                  hasSentPhotoBefore: true,
+                  turnsSinceLastPhoto: 0,
+                });
+              }
+            )
+            .catch(() => {
+              // Photo generation failed cleanly without breaking chat flow
+            });
+        }
+
+        if (wantsVideo) {
+          void avatarToDataUrl(char.avatar).then((avatarDataUrl) =>
+            apiFetch('/api/video/generate', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                character: char,
+                sceneState: nextScene,
+                trigger: mediaTrigger,
+                mediaProvider: effectiveChat.mediaProvider === 'legacy' ? 'legacy' : 'colab',
+                videoEndpointUrl: effectiveChat.videoEndpointUrl || '',
+                imageConfig: effectiveImage,
+                promptProfile: effectiveChat.promptProfile,
+                adultMode: effectiveChat.adultMode === true,
+                image: avatarDataUrl,
+                strength: 0.45,
+              }),
+            })
+          )
+            .then((res) => (res.ok ? res.json() : null))
+            .then(
+              (data: { ok?: boolean; video?: ChatMessage['video'] } | null) => {
+                if (!data?.ok || !data.video) return;
+                const videoData = data.video;
+                const videoMsg: ChatMessage = {
+                  id: `msg-video-${Date.now().toString(36)}`,
+                  role: 'assistant',
+                  type: 'video',
+                  video: videoData,
+                  swipes: [videoData.caption || ''],
+                  swipeIndex: 0,
+                  timestamp: Date.now(),
+                };
+                updateSessionMessages(char.id, (prev) => [...prev, videoMsg]);
+                void handleSaveSceneState({
+                  ...nextScene,
+                  hasSentPhotoBefore: true,
+                  turnsSinceLastPhoto: 0,
+                });
+              }
+            )
+            .catch(() => {
+              // Video generation failed cleanly without breaking chat flow
+            });
+        }
       }
     } catch (err) {
       if (!stripEstadoForDisplay(accumulated).trim()) {
@@ -1209,6 +1329,299 @@ export default function App() {
     }
   };
 
+  // Pedido de foto escrito en el chat (ES/EN): encola la generación sin
+  // bloquear la respuesta del personaje y deja un aviso en el hilo.
+  const handlePhotoRequest = useCallback(
+    async (text: string, char: CharacterCard) => {
+      const parsed = parsePhotoRequest(text);
+      if (!parsed.isPhotoRequest) return;
+      const currentScene = sceneStates[char.id]
+        ? migrateSceneState(sceneStates[char.id], char)
+        : createDefaultSceneState(char);
+      const placeholderId = `msg-photo-pending-${Date.now().toString(36)}`;
+      const placeholder: ChatMessage = {
+        id: placeholderId,
+        role: "assistant",
+        type: "text",
+        swipes: ["Generando foto…"],
+        swipeIndex: 0,
+        timestamp: Date.now(),
+        photoPending: true,
+      };
+      updateSessionMessages(char.id, (prev) => [...prev, placeholder]);
+
+      const replacePending = (next: ChatMessage | null) => {
+        updateSessionMessages(char.id, (prev) =>
+          next
+            ? prev.map((m) => (m.id === placeholderId ? next : m))
+            : prev.filter((m) => m.id !== placeholderId)
+        );
+      };
+
+      try {
+        const avatarDataUrl = await avatarToDataUrl(char.avatar);
+        const res = await apiFetch("/api/galeria/generate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            personaje: char,
+            personajeId: char.id,
+            sceneState: currentScene,
+            mensajeUsuario: text,
+            etiqueta: parsed.etiqueta,
+            adultMode: chatConfig.adultMode === true,
+            image: avatarDataUrl,
+            strength: 0.45,
+          }),
+        });
+        const start = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          jobId?: string;
+          error?: string;
+        };
+        if (!res.ok || !start.jobId) {
+          throw new Error(start.error || `No se pudo pedir la foto (${res.status}).`);
+        }
+
+        const deadline = Date.now() + 180_000;
+        let item: {
+          id: string;
+          url: string;
+          seed?: number;
+          etiqueta?: string;
+        } | null = null;
+        while (Date.now() < deadline) {
+          await new Promise((r) => window.setTimeout(r, 1500));
+          const jr = await apiFetch(`/api/galeria/job/${encodeURIComponent(start.jobId)}`);
+          const jd = (await jr.json().catch(() => ({}))) as {
+            status?: string;
+            item?: { id: string; url: string; seed?: number; etiqueta?: string } | null;
+            error?: string;
+          };
+          if (jd.status === "done" && jd.item?.url) {
+            item = jd.item;
+            break;
+          }
+          if (jd.status === "error") {
+            throw new Error(jd.error || "El motor de imagen falló.");
+          }
+        }
+        if (!item) throw new Error("La foto tardó demasiado. Probá de nuevo.");
+
+        const caption = "Recién sacada para vos.";
+        replacePending({
+          id: `msg-photo-${Date.now().toString(36)}`,
+          role: "assistant",
+          type: "photo",
+          photo: {
+            media_id: item.id,
+            url: item.url,
+            caption,
+            tags: ["galeria", item.etiqueta || parsed.etiqueta],
+            trigger: "explicit",
+            seed: item.seed,
+            aspectRatio: "3:4",
+          },
+          swipes: [caption],
+          swipeIndex: 0,
+          timestamp: Date.now(),
+        });
+        setGalleryRefresh((n) => n + 1);
+        void handleSaveSceneState({
+          ...currentScene,
+          hasSentPhotoBefore: true,
+          turnsSinceLastPhoto: 0,
+        });
+      } catch (err) {
+        replacePending(null);
+        setChatError(
+          err instanceof Error ? err.message : "No se pudo generar la foto."
+        );
+      }
+    },
+    [sceneStates, updateSessionMessages, handleSaveSceneState]
+  );
+
+  // Pedido de video corto escrito en el chat (ES/EN). Primero el Colab:
+  // si el pipeline de video no está cargado, contesta con un mensaje amable
+  // (sin encolar un job condenado a fallar) y sugiere una foto.
+  const handleVideoRequest = useCallback(
+    async (text: string, char: CharacterCard) => {
+      const parsed = parseVideoRequest(text);
+      if (!parsed.isVideoRequest) return;
+      const currentScene = sceneStates[char.id]
+        ? migrateSceneState(sceneStates[char.id], char)
+        : createDefaultSceneState(char);
+      const placeholderId = `msg-video-pending-${Date.now().toString(36)}`;
+      updateSessionMessages(char.id, (prev) => [
+        ...prev,
+        {
+          id: placeholderId,
+          role: "assistant",
+          type: "text",
+          swipes: ["Generando video… (puede tardar 1-2 min)"],
+          swipeIndex: 0,
+          timestamp: Date.now(),
+        },
+      ]);
+
+      const replacePending = (next: ChatMessage | null) => {
+        updateSessionMessages(char.id, (prev) =>
+          next
+            ? prev.map((m) => (m.id === placeholderId ? next : m))
+            : prev.filter((m) => m.id !== placeholderId)
+        );
+      };
+
+      try {
+        const avatarDataUrl = await avatarToDataUrl(char.avatar);
+        const res = await apiFetch("/api/video/generate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            personaje: char,
+            personajeId: char.id,
+            character: char,
+            sceneState: currentScene,
+            mensajeUsuario: text,
+            mensajeId: placeholderId,
+            mediaProvider: "colab",
+            adultMode: chatConfig.adultMode === true,
+            image: avatarDataUrl,
+            strength: 0.45,
+          }),
+        });
+        const start = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          jobId?: string;
+          error?: string;
+          mensajeAmable?: string;
+          statusUrl?: string;
+          video?: {
+            url?: string;
+            media_id?: string;
+            caption?: string;
+            poster?: string;
+            mime?: string;
+          };
+        };
+        if (res.ok && start.video?.url) {
+          const caption = start.video.caption || "Recién grabado para vos.";
+          replacePending({
+            id: `msg-video-${Date.now().toString(36)}`,
+            role: "assistant",
+            type: "video",
+            video: {
+              media_id: start.video.media_id || `video-${Date.now()}`,
+              url: start.video.url,
+              caption,
+              poster: start.video.poster || undefined,
+              tags: ["galeria", "local", parsed.etiqueta],
+              trigger: "explicit",
+              mime: start.video.mime || "video/mp4",
+              motor: "local-slideshow",
+            },
+            swipes: [caption],
+            swipeIndex: 0,
+            timestamp: Date.now(),
+          });
+          setGalleryRefresh((n) => n + 1);
+          return;
+        }
+        if (res.status === 503) {
+          replacePending({
+            id: `msg-video-unavailable-${Date.now().toString(36)}`,
+            role: "assistant",
+            type: "text",
+            swipes: [
+              start.mensajeAmable ||
+                "No puedo grabar video ahora. ¿Te mando una foto mientras tanto?",
+            ],
+            swipeIndex: 0,
+            timestamp: Date.now(),
+          });
+          return;
+        }
+        if (!res.ok || !start.jobId) {
+          throw new Error(start.error || `No se pudo pedir el video (${res.status}).`);
+        }
+
+        const deadline = Date.now() + 330_000;
+        let done: {
+          url?: string | null;
+          mediaId?: string | null;
+          poster?: string | null;
+          durationSec?: number;
+          frames?: number;
+          fps?: number;
+          caption?: string | null;
+        } | null = null;
+        while (Date.now() < deadline) {
+          await new Promise((r) => window.setTimeout(r, 2500));
+          const jr = await apiFetch(`/api/video/job/${encodeURIComponent(start.jobId)}`);
+          const jd = (await jr.json().catch(() => ({}))) as {
+            status?: string;
+            job?: {
+              status?: string;
+              url?: string | null;
+              mediaId?: string | null;
+              poster?: string | null;
+              durationSec?: number;
+              frames?: number;
+              fps?: number;
+              caption?: string | null;
+              error?: string;
+            };
+          };
+          const job = jd.job;
+          if (job?.status === "done" && job.url) {
+            done = job;
+            break;
+          }
+          if (job?.status === "error") {
+            throw new Error(job.error || "El Colab no pudo completar el video.");
+          }
+        }
+        if (!done?.url) throw new Error("El video tardó demasiado. Probá de nuevo.");
+
+        const caption = done.caption || "Recién grabado para vos.";
+        replacePending({
+          id: `msg-video-${Date.now().toString(36)}`,
+          role: "assistant",
+          type: "video",
+          video: {
+            media_id: done.mediaId || `video-${Date.now()}`,
+            url: done.url,
+            caption,
+            poster: done.poster || undefined,
+            tags: ["galeria", "colab", parsed.etiqueta],
+            trigger: "explicit",
+            mime: "video/mp4",
+            durationSec: done.durationSec,
+            frames: done.frames,
+            fps: done.fps,
+            motor: "colab",
+          },
+          swipes: [caption],
+          swipeIndex: 0,
+          timestamp: Date.now(),
+        });
+        setGalleryRefresh((n) => n + 1);
+        void handleSaveSceneState({
+          ...currentScene,
+          hasSentPhotoBefore: true,
+          turnsSinceLastPhoto: 0,
+        });
+      } catch (err) {
+        replacePending(null);
+        setChatError(
+          err instanceof Error ? err.message : "No se pudo generar el video."
+        );
+      }
+    },
+    [sceneStates, updateSessionMessages, handleSaveSceneState]
+  );
+
   const handleGenerateManualPhoto = useCallback(
     async (mode: 'scene' | 'portrait' = 'scene', targetChar?: CharacterCard) => {
       const char = targetChar || activeCharacter;
@@ -1220,18 +1633,33 @@ export default function App() {
       setGeneratingPhoto(true);
       setChatError(null);
       try {
-        const res = await apiFetch('/api/photos/generate', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            character: char,
-            sceneState: currentScene,
-            trigger: 'explicit',
-            bypassCooldown: true,
-            mode,
-            imageConfig: effectiveImage,
-          }),
-        });
+        const useLegacy = chatConfig.mediaProvider === 'legacy';
+        const activeProfile = promptProfiles?.profiles?.find(
+          (profile) => profile.id === chatConfig.promptProfile
+        );
+        const avatarDataUrl = await avatarToDataUrl(char.avatar);
+        const res = await apiFetch(
+          useLegacy ? '/api/photos/generate' : '/api/image/generate',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              character: char,
+              sceneState: currentScene,
+              trigger: 'explicit',
+              bypassCooldown: true,
+              mode,
+              imageConfig: effectiveImage,
+              mediaProvider: useLegacy ? 'legacy' : 'local',
+              promptProfile: chatConfig.promptProfile,
+              mediaStyle: activeProfile?.mediaStyle,
+              adultMode: chatConfig.adultMode === true,
+              image: avatarDataUrl,
+              strength: mode === 'portrait' ? 0.38 : 0.45,
+              aspectRatio: mode === 'portrait' ? '1:1' : '3:4',
+            }),
+          }
+        );
         const rawText = await res.text();
         let data: {
           ok?: boolean;
@@ -1266,6 +1694,7 @@ export default function App() {
           setCharacters((prev) =>
             prev.map((c) => (c.id === char.id ? { ...c, avatar: data.photo!.url } : c))
           );
+          setGalleryRefresh((n) => n + 1);
           return data.photo.url;
         }
 
@@ -1279,6 +1708,7 @@ export default function App() {
           timestamp: Date.now(),
         };
         updateSessionMessages(char.id, (prev) => [...prev, photoMsg]);
+        setGalleryRefresh((n) => n + 1);
         void handleSaveSceneState({
           ...currentScene,
           hasSentPhotoBefore: true,
@@ -1298,6 +1728,231 @@ export default function App() {
       }
     },
     [activeCharacter, sceneStates, resolveMotorsForCharacter, updateSessionMessages, handleSaveSceneState]
+  );
+
+  // Perfiles de rol (data/prompt-profiles.json), diagnóstico de medios y acciones
+  // visibles del chat: foto, video y avatar animado por OpenRouter.
+  useEffect(() => {
+    let cancelled = false;
+    apiFetch('/api/prompt-profiles')
+      .then(async (res) => (res.ok ? ((await res.json()) as PromptProfilesFile) : null))
+      .then((data) => {
+        if (!cancelled) setPromptProfiles(data);
+      })
+      .catch(() => {
+        if (!cancelled) setPromptProfiles(null);
+      });
+    apiFetch('/api/media/status')
+      .then(async (res) =>
+        res.ok ? ((await res.json()) as MediaProviderStatus) : null
+      )
+      .then((data) => {
+        if (!cancelled) setMediaStatus(data);
+      })
+      .catch(() => {
+        if (!cancelled) setMediaStatus(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleSelectPromptProfile = useCallback(
+    (profileId: string) => {
+      const profile = promptProfiles?.profiles?.find((item) => item.id === profileId);
+      setChatConfig((prev) => {
+        if (!profile) {
+          return { ...prev, promptProfile: '', adultMode: false };
+        }
+        return {
+          ...prev,
+          promptProfile: profile.id,
+          globalSystemPrompt: profile.systemPrompt,
+          postHistoryNote: profile.postHistoryNote,
+          adultMode: /adult|explicit|sin.?censura/i.test(profile.id) ? true : prev.adultMode,
+        };
+      });
+      if (profile?.mediaStyle) {
+        setImageConfig((prev) => ({ ...prev, stylePrompt: profile.mediaStyle }));
+      }
+    },
+    [promptProfiles]
+  );
+
+  const appendMediaMessage = useCallback(
+    (
+      charId: string,
+      payload: {
+        type: 'photo' | 'video';
+        url: string;
+        mediaId: string;
+        caption?: string;
+        mime?: string;
+        poster?: string;
+      }
+    ) => {
+      const message: ChatMessage = {
+        id: `msg-${payload.type}-${Date.now().toString(36)}`,
+        role: 'assistant',
+        type: payload.type,
+        photo:
+          payload.type === 'photo'
+            ? {
+                media_id: payload.mediaId,
+                url: payload.url,
+                caption: payload.caption,
+                tags: ['local'],
+                trigger: 'explicit',
+                aspectRatio: '3:4',
+              }
+            : undefined,
+        video:
+          payload.type === 'video'
+            ? {
+                media_id: payload.mediaId,
+                url: payload.url,
+                caption: payload.caption,
+                tags: ['local'],
+                trigger: 'explicit',
+                mime: payload.mime || 'video/mp4',
+                poster: payload.poster,
+              }
+            : undefined,
+        swipes: [payload.caption || ''],
+        swipeIndex: 0,
+        timestamp: Date.now(),
+      };
+      updateSessionMessages(charId, (prev) => [...prev, message]);
+    },
+    [updateSessionMessages]
+  );
+
+  const pollMediaJob = useCallback(
+    async (jobId: string, label: string): Promise<MediaJobState> => {
+      const startedAt = Date.now();
+      setMediaJobLabel(label);
+      setMediaJobElapsed(0);
+      const timer = window.setInterval(() => {
+        setMediaJobElapsed(Math.round((Date.now() - startedAt) / 1000));
+      }, 1000);
+      try {
+        for (let attempt = 0; attempt < 160; attempt += 1) {
+          await new Promise((resolve) => setTimeout(resolve, 4000));
+          const res = await apiFetch(`/api/video/jobs/${encodeURIComponent(jobId)}`);
+          const data = (await res.json().catch(() => null)) as
+            | { ok?: boolean; job?: MediaJobState; error?: string }
+            | null;
+          if (!res.ok || !data) {
+            throw new Error(
+              data?.error || `No pude consultar el trabajo de video (HTTP ${res.status}).`
+            );
+          }
+          const job = data.job;
+          if (!job) throw new Error('Respuesta inválida del servidor al consultar el video.');
+          if (job.status === 'done' && job.url) return job;
+          if (job.status === 'error') {
+            throw new Error(job.error || 'El servidor no pudo completar el video.');
+          }
+        }
+        throw new Error(
+          'El video tardó más de 10 minutos. Reintentá con un clip más corto (4-5 segundos).'
+        );
+      } finally {
+        window.clearInterval(timer);
+        setMediaJobLabel(null);
+        setMediaJobElapsed(0);
+      }
+    },
+    []
+  );
+
+  const handleGenerateVideo = useCallback(
+    async (targetChar?: CharacterCard) => {
+      const char = targetChar || activeCharacter;
+      const currentScene = sceneStates[char.id]
+        ? migrateSceneState(sceneStates[char.id], char)
+        : createDefaultSceneState(char);
+      const { image: effectiveImage } = resolveMotorsForCharacter(char);
+      const activeProfile = promptProfiles?.profiles?.find(
+        (profile) => profile.id === chatConfig.promptProfile
+      );
+      const provider = chatConfig.mediaProvider === 'legacy' ? 'legacy' : 'colab';
+
+      setGeneratingVideo(true);
+      setChatError(null);
+      try {
+        const avatarDataUrl = await avatarToDataUrl(char.avatar);
+        const res = await apiFetch('/api/video/generate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            character: char,
+            sceneState: currentScene,
+            trigger: 'explicit',
+            mediaProvider: provider,
+            promptProfile: chatConfig.promptProfile,
+            mediaStyle: activeProfile?.mediaStyle,
+            imageConfig: effectiveImage,
+            videoEndpointUrl: chatConfig.videoEndpointUrl || '',
+            adultMode: chatConfig.adultMode === true,
+            image: avatarDataUrl,
+            strength: 0.45,
+            duration: 5,
+            resolution: '720p',
+            aspectRatio: '9:16',
+          }),
+        });
+        const data = (await res.json().catch(() => null)) as
+          | {
+              ok?: boolean;
+              error?: string;
+              jobId?: string;
+              video?: { url?: string; media_id?: string; caption?: string; mime?: string; poster?: string };
+            }
+          | null;
+        if (!res.ok || !data?.ok) {
+          throw new Error(data?.error || `No se pudo generar el video (HTTP ${res.status}).`);
+        }
+        if (data.video?.url) {
+          appendMediaMessage(char.id, {
+            type: 'video',
+            url: data.video.url,
+            mediaId: data.video.media_id || `video-${Date.now()}`,
+            caption: data.video.caption,
+            mime: data.video.mime,
+            poster: data.video.poster,
+          });
+          setGalleryRefresh((n) => n + 1);
+          return;
+        }
+        if (!data.jobId) {
+          throw new Error('El servidor no devolvió el trabajo de video.');
+        }
+        const job = await pollMediaJob(data.jobId, `Grabando video de ${char.name}`);
+        appendMediaMessage(char.id, {
+          type: 'video',
+          url: job.url as string,
+          mediaId: job.mediaId || `video-${Date.now()}`,
+          caption: job.caption,
+          poster: job.poster,
+        });
+      } catch (err) {
+        setChatError(
+          err instanceof Error ? err.message : 'No se pudo generar el video.'
+        );
+      } finally {
+        setGeneratingVideo(false);
+      }
+    },
+    [
+      activeCharacter,
+      sceneStates,
+      resolveMotorsForCharacter,
+      promptProfiles,
+      chatConfig,
+      appendMediaMessage,
+      pollMediaJob,
+    ]
   );
 
   const handleSendMessage = async (text: string) => {
@@ -1324,6 +1979,14 @@ export default function App() {
 
     const nextHistory = [...cleanExisting, userMsg];
     updateSessionMessages(char.id, () => [...nextHistory, assistantPlaceholder]);
+
+    // Pedido explícito de video (primero) o de foto: se encola aparte para no
+    // bloquear la respuesta del personaje.
+    if (parseVideoRequest(text).isVideoRequest) {
+      void handleVideoRequest(text, char);
+    } else if (parsePhotoRequest(text).isPhotoRequest) {
+      void handlePhotoRequest(text, char);
+    }
 
     await runCompletionStream({
       char,
@@ -1461,6 +2124,40 @@ export default function App() {
     setActiveTab('characters');
   };
 
+  const handleImportCharacterCard = async (file: File) => {
+    setImportStatus(null);
+    const form = new FormData();
+    form.append('file', file);
+    try {
+      const res = await apiFetch('/api/characters/import', {
+        method: 'POST',
+        body: form,
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        character?: CharacterCard;
+        error?: string;
+      };
+      if (!res.ok || !data.ok || !data.character) {
+        throw new Error(data.error || `No se pudo importar (HTTP ${res.status}).`);
+      }
+      const imported = data.character;
+      setCharacters((prev) => [imported, ...prev.filter((c) => c.id !== imported.id)]);
+      setActiveCharId(imported.id);
+      setActiveTab('characters');
+      setImportStatus({
+        kind: 'ok',
+        text: `«${imported.name}» importado con su avatar, diálogos de ejemplo y nota del autor.`,
+      });
+    } catch (err) {
+      setImportStatus({
+        kind: 'error',
+        text:
+          err instanceof Error ? err.message : 'No se pudo importar la tarjeta.',
+      });
+    }
+  };
+
   const handleImportJsonBundleOrCard = (rawJson: string) => {
     const bundle = parseUnifiedWorkspaceJson(rawJson);
     applyBundleState(bundle);
@@ -1468,11 +2165,30 @@ export default function App() {
 
   const handleDeleteCharacter = (id: string) => {
     if (characters.length <= 1) return;
+    const target = characters.find((c) => c.id === id);
+    if (!window.confirm(`¿Borrar a ${target?.name || 'este personaje'} y su conversación?`)) return;
     const remaining = characters.filter((c) => c.id !== id);
     setCharacters(remaining);
+    setSessions((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
     if (activeCharId === id) {
       setActiveCharId(remaining[0].id);
     }
+    void apiFetch(`/api/characters/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => {});
+  };
+
+  const handleDeleteConversation = (id: string) => {
+    const target = characters.find((c) => c.id === id);
+    if (!window.confirm(`¿Borrar la conversación con ${target?.name || 'este personaje'}?`)) return;
+    setSessions((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    void apiFetch(`/api/chats/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => {});
   };
 
   const handleCreateQuickWorld = (name: string): string => {
@@ -1511,8 +2227,8 @@ export default function App() {
       ...prev,
       customBaseUrl: normalizeChatBaseUrl(prev.customBaseUrl),
       customModel: prev.customModel.trim() || 'qwen-uncensored',
-      temperature: 0.85,
-      maxTokens: 900,
+      temperature: 0.75,
+      maxTokens: 260,
       globalSystemPrompt: CAMI_ROLEPLAY_SYSTEM_PROMPT,
       postHistoryNote: CAMI_POST_HISTORY_NOTE,
     }));
@@ -1597,23 +2313,7 @@ export default function App() {
 
         if (data.recommended) {
           const rec = data.recommended;
-          const recIsGemini =
-            rec.provider === 'gemini' ||
-            rec.providerLabel === 'Gemini' ||
-            rec.baseUrl === 'gemini';
-          if (recIsGemini) {
-            if (chatConfig.provider === 'gemini') {
-              const gemModel =
-                rec.model === 'gemini-3.1-flash-lite' || rec.model === 'gemini-3.5-flash-lite'
-                  ? rec.model
-                  : 'gemini-4-hydrogen';
-              setChatConfig((prev) => ({
-                ...prev,
-                provider: 'gemini',
-                geminiModel: gemModel,
-              }));
-            }
-          } else {
+          {
             setChatConfig((prev) => ({
               ...prev,
               provider: 'custom',
@@ -1651,176 +2351,184 @@ export default function App() {
     );
   }, [characters, charSearch]);
 
-  const navItems: Array<{ id: ActiveTab; label: string }> = [
-    { id: 'chat', label: 'Chat' },
-    { id: 'characters', label: 'Personajes y Voz' },
-    { id: 'worlds', label: 'Mundos' },
-    { id: 'settings', label: 'Motores, Voz y Backup' },
+  const navItems: Array<{
+    id: ActiveTab;
+    label: string;
+    short: string;
+    icon: typeof MessageCircle;
+  }> = [
+    { id: 'chat', label: 'Chat', short: 'Chat', icon: MessageCircle },
+    { id: 'characters', label: 'Personajes', short: 'Personajes', icon: Users },
+    { id: 'worlds', label: 'Mundos', short: 'Mundos', icon: BookOpen },
+    { id: 'settings', label: 'Ajustes', short: 'Ajustes', icon: SlidersHorizontal },
   ];
 
-  const isChatBroadcastMode = activeTab === 'chat';
+  const activeNav = navItems.find((item) => item.id === activeTab) ?? navItems[0];
 
   return (
-    <div className="h-[var(--tg-viewport-stable-height,100dvh)] flex flex-col bg-[#0a0a0c] text-[#f2f2f2] overflow-hidden">
-      {/* 3-Zone Top Bar (hidden in broadcast chat mode; Capa 2 takes over cleanly) */}
-      {!isChatBroadcastMode && (
-      <header className="shrink-0 h-14 flex items-center justify-between gap-2 md:gap-8 px-2.5 sm:px-5 border-b border-slate-800/90 bg-[#11161f]">
-        <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
-          <button
-            type="button"
-            onClick={() => setSidebarOpen((v) => !v)}
-            className="lg:hidden p-1.5 rounded-md text-slate-300 hover:bg-slate-800 cursor-pointer"
-            aria-label="Abrir lista de personajes"
-          >
-            {sidebarOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
-          </button>
-          <span className="font-display text-sm sm:text-lg font-bold tracking-tight text-slate-100 whitespace-nowrap shrink-0">
-            <span className="sm:hidden">ST Voz</span>
-            <span className="hidden sm:inline">SillyTavern Voz</span>
-          </span>
-        </div>
-
-        <nav
-          aria-label="Vistas principales"
-          className="flex items-center gap-3 sm:gap-6 overflow-x-auto"
-        >
+    <div className="candy-app h-[var(--tg-viewport-stable-height,100dvh)] flex overflow-hidden candy-shell text-[#2d1b33]">
+      {/* Sidebar: icon rail + character list */}
+      <aside
+        className={`${
+          sidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
+        } fixed lg:static inset-y-0 left-0 z-40 flex w-[min(92vw,360px)] lg:w-[336px] shrink-0 transition-transform duration-200 shadow-2xl lg:shadow-none`}
+      >
+        {/* Icon rail */}
+        <div className="candy-rail w-[58px] lg:w-[68px] shrink-0 flex flex-col items-center py-4 gap-1.5">
+          <div className="candy-gradient w-10 h-10 rounded-2xl flex items-center justify-center text-white font-display font-bold text-sm shadow-[0_6px_18px_rgba(244,63,142,0.3)] mb-3 select-none">
+            ST
+          </div>
           {navItems.map((item) => {
+            const Icon = item.icon;
             const active = activeTab === item.id;
             return (
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setActiveTab(item.id)}
-                className={`relative py-4 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                onClick={() => {
+                  setActiveTab(item.id);
+                  setSidebarOpen(false);
+                }}
+                className={`relative w-11 h-11 rounded-2xl flex items-center justify-center transition-all cursor-pointer ${
                   active
-                    ? 'text-amber-400'
-                    : 'text-slate-400 hover:text-slate-100'
+                    ? 'candy-gradient text-white shadow-[0_6px_18px_rgba(244,63,142,0.28)]'
+                    : 'text-[#8a7891] hover:text-[#be185d] hover:bg-white/80'
                 }`}
+                aria-label={item.label}
+                title={item.label}
               >
-                {item.label}
-                {active && (
-                  <span className="absolute inset-x-0 bottom-0 h-0.5 bg-amber-400" />
-                )}
+                <Icon className="w-5 h-5" />
               </button>
             );
           })}
-        </nav>
-
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => setAvatarVisorOpen(true)}
-            className="inline-flex items-center gap-2 pr-2 py-0.5 rounded-full hover:bg-slate-800/70 transition-colors cursor-pointer shrink-0"
-            title={`Ver foto de ${activeCharacter.name}`}
-            aria-label={`Ver avatar de ${activeCharacter.name}`}
-          >
-            <Avatar
-              src={activeCharacter.avatar}
-              name={activeCharacter.name}
-              size="header"
-              speaking={isPlaying}
-            />
-            <span className="hidden xl:inline text-xs font-medium text-slate-200 max-w-[96px] truncate">
-              {activeCharacter.name}
-            </span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setConfigMenuTab('models');
-              setConfigMenuOpen(true);
-            }}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-700 bg-[#151c28] text-slate-200 hover:border-amber-500/60 hover:text-amber-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            aria-label="Menú de configuración"
-            title="Menú de configuración (Tu perfil, Modelos, Parámetros, System Prompt, Presets, Stop Strings)"
-          >
-            <Settings className="w-4 h-4" />
-            <span className="hidden md:inline">Configurar</span>
-          </button>
-          <button
-            type="button"
-            onClick={handleCreateCharacter}
-            className="inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            aria-label="Nuevo Personaje"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Nuevo Personaje</span>
-          </button>
+          <div className="mt-auto flex flex-col items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setConfigMenuTab('profile');
+                setConfigMenuOpen(true);
+                setSidebarOpen(false);
+              }}
+              className="rounded-full cursor-pointer ring-2 ring-white shadow-[0_4px_14px_rgba(190,110,180,0.2)]"
+              aria-label="Tu perfil"
+              title="Tu perfil"
+            >
+              <Avatar src={userPersona.avatar} name={effectiveUiUserName} size="header" />
+            </button>
+          </div>
         </div>
-      </header>
-      )}
 
-      {/* Main Workspace */}
-      <div className="flex-1 flex min-h-0 relative">
-        {/* Character Sidebar (hidden in broadcast chat mode; accessible from Capa 2 menu) */}
-        {!isChatBroadcastMode && (
-        <aside
-          className={`${
-            sidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
-          } fixed lg:static top-14 bottom-0 lg:inset-y-0 left-0 z-30 w-[272px] shrink-0 bg-[#11161f] border-r border-slate-800/90 flex flex-col transition-transform duration-200`}
-        >
-          <div className="p-3.5 border-b border-slate-800/80">
+        {/* Character list panel */}
+        <div className="candy-sidebar flex-1 min-w-0 flex flex-col">
+          <div className="px-4 pt-4 pb-3">
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <div className="min-w-0">
+                <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#a594ab]">
+                  {activeNav.label}
+                </div>
+                <div className="font-display text-lg font-bold text-[#2d1b33] truncate">
+                  {activeTab === 'chat' ? 'Tus personajes' : activeNav.label}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSidebarOpen(false)}
+                className="lg:hidden w-10 h-10 rounded-full flex items-center justify-center text-[#8a7891] hover:bg-white cursor-pointer"
+                aria-label="Cerrar panel"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
             <div className="relative">
-              <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Search className="w-4 h-4 text-[#a594ab] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={charSearch}
                 onChange={(e) => setCharSearch(e.target.value)}
                 placeholder="Buscar personaje..."
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-800 pl-8 pr-3 py-1.5 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
+                className="w-full min-h-[44px] rounded-full bg-white border border-[#f1e3f3] pl-10 pr-4 py-2 text-sm text-[#2d1b33] placeholder:text-[#b7a6bd] focus:outline-none focus:border-pink-300 focus:ring-2 focus:ring-pink-100 shadow-[0_2px_10px_rgba(190,110,180,0.06)]"
               />
             </div>
           </div>
 
-          <div className="flex-1 overflow-y-auto p-2.5 space-y-1">
+          <div className="flex-1 overflow-y-auto px-2.5 pb-3 grid grid-cols-2 gap-2 content-start lg:flex lg:flex-col lg:gap-1.5">
             {filteredCharacters.map((char) => {
               const isSelected = char.id === activeCharacter.id;
               const msgCount = sessions[char.id]?.messages.length ?? 1;
               const charWorld = worlds.find((w) => w.id === char.worldId);
 
               return (
-                <button
+                <div
                   key={char.id}
-                  type="button"
-                  onClick={() => {
-                    setActiveCharId(char.id);
-                    setSidebarOpen(false);
-                    if (activeTab !== 'characters') {
-                      setActiveTab('chat');
-                    }
-                  }}
-                  className={`w-full text-left flex items-center gap-3 p-2.5 rounded-lg border transition-colors cursor-pointer ${
+                  className={`group relative rounded-2xl border transition-all ${
                     isSelected
-                      ? 'bg-[#1a2230] border-amber-500/40'
-                      : 'bg-transparent border-transparent hover:bg-slate-800/40'
+                      ? 'bg-[#fdf2fa] border-pink-200 shadow-[0_4px_16px_rgba(244,63,142,0.12)]'
+                      : 'bg-white/70 border-transparent hover:bg-white hover:border-[#f1e3f3]'
                   }`}
                 >
-                  <Avatar src={char.avatar} name={char.name} size="md" />
-                  <div className="min-w-0 flex-1">
-                    <div className="text-sm font-semibold text-slate-100 truncate">
-                      {char.name}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveCharId(char.id);
+                      setSidebarOpen(false);
+                      if (activeTab !== 'characters') {
+                        setActiveTab('chat');
+                      }
+                    }}
+                    className="w-full min-w-0 text-left flex flex-col items-center text-center gap-2 p-2.5 min-h-[52px] cursor-pointer lg:flex-row lg:text-left lg:gap-3 lg:p-2.5"
+                  >
+                    <Avatar src={char.avatar} name={char.name} size="md" online />
+                    <div className="min-w-0 w-full flex-1">
+                      <div className="text-[13px] lg:text-sm font-semibold text-[#2d1b33] truncate">
+                        {char.name}
+                      </div>
+                      <div className="text-[11px] text-[#8a7891] truncate flex items-center justify-center gap-1 lg:justify-start">
+                        <span className="hidden sm:inline lg:hidden">
+                          {charWorld ? charWorld.name : 'Sin mundo'}
+                        </span>
+                        <span className="hidden lg:inline truncate">
+                          {charWorld ? charWorld.name : 'Sin mundo'}
+                        </span>
+                        <span className="hidden lg:inline" aria-hidden="true">·</span>
+                        <span className="hidden lg:inline shrink-0">{msgCount} msgs</span>
+                      </div>
+                      <div className="mt-1 inline-flex items-center gap-1 text-[10px] font-medium text-emerald-600">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                        Online
+                      </div>
                     </div>
-                    <div className="text-xs text-slate-400 truncate flex items-center gap-1.5 font-mono-tabular">
-                      <span className="truncate">
-                        {charWorld ? charWorld.name : 'Sin mundo'}
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span className="shrink-0">{msgCount} msgs</span>
-                    </div>
-                  </div>
-                </button>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleDeleteCharacter(char.id);
+                    }}
+                    disabled={characters.length <= 1}
+                    className="absolute top-1.5 right-1.5 lg:top-1/2 lg:-translate-y-1/2 lg:right-1.5 h-8 w-8 lg:h-9 lg:w-9 shrink-0 inline-flex items-center justify-center rounded-full bg-white/90 text-[#b7a6bd] hover:text-rose-500 hover:bg-rose-50 disabled:opacity-30 cursor-pointer opacity-0 group-hover:opacity-100 focus:opacity-100 max-lg:opacity-100"
+                    aria-label={`Borrar personaje ${char.name}`}
+                    title="Borrar personaje"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
               );
             })}
+            {filteredCharacters.length === 0 && (
+              <div className="col-span-2 lg:col-span-1 px-3 py-6 text-center text-xs text-[#8a7891]">
+                Sin resultados
+              </div>
+            )}
           </div>
 
-          <div className="p-3.5 border-t border-slate-800/80 flex items-center gap-3">
+          <div className="p-3 border-t border-[#f1e3f3] flex items-center gap-3 bg-white/60">
             <Avatar src={userPersona.avatar} name={effectiveUiUserName} size="md" />
             <div className="min-w-0 flex-1">
-              <div className="text-xs font-semibold text-slate-200 truncate">
+              <div className="text-xs font-semibold text-[#2d1b33] truncate">
                 {effectiveUiUserName}
               </div>
-              <div className="text-[11px] text-slate-400 truncate">
-                Tu perfil activo
+              <div className="text-[11px] text-[#8a7891] truncate">
+                Tu perfil
               </div>
             </div>
             <button
@@ -1830,20 +2538,96 @@ export default function App() {
                 setConfigMenuOpen(true);
                 setSidebarOpen(false);
               }}
-              className="text-xs text-amber-400 hover:text-amber-300 whitespace-nowrap shrink-0 cursor-pointer"
+              className="text-[11px] font-semibold text-[#f43f8e] hover:text-[#be185d] whitespace-nowrap shrink-0 cursor-pointer px-2.5 py-1.5 rounded-full bg-pink-50"
             >
-              Tu perfil
+              Editar
             </button>
           </div>
-        </aside>
-        )}
+        </div>
+      </aside>
 
-        {/* Mobile sidebar backdrop */}
-        {!isChatBroadcastMode && sidebarOpen && (
-          <div
-            className="fixed inset-0 top-14 bg-black/60 z-20 lg:hidden"
-            onClick={() => setSidebarOpen(false)}
-          />
+      {/* Mobile sidebar backdrop */}
+      {sidebarOpen && (
+        <div
+          className="fixed inset-0 bg-[#2d1b33]/35 backdrop-blur-[2px] z-30 lg:hidden"
+          onClick={() => setSidebarOpen(false)}
+        />
+      )}
+
+      <div className="flex-1 min-w-0 flex flex-col min-h-0">
+        {/* Top bar for non-chat views */}
+        {activeTab !== 'chat' && (
+          <header className="shrink-0 min-h-14 flex items-center justify-between gap-2 px-3 sm:px-5 py-2 border-b border-[#f1e3f3] bg-white/80 backdrop-blur-xl">
+            <div className="flex items-center gap-2 min-w-0">
+              <button
+                type="button"
+                onClick={() => setSidebarOpen(true)}
+                className="lg:hidden w-11 h-11 rounded-2xl flex items-center justify-center text-[#5c4a64] hover:bg-pink-50 cursor-pointer shrink-0"
+                aria-label="Abrir lista de personajes"
+              >
+                {sidebarOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+              </button>
+              <h1 className="font-display text-base sm:text-lg font-bold text-[#2d1b33] truncate">
+                {activeNav.label}
+              </h1>
+            </div>
+
+            <nav
+              aria-label="Vistas principales"
+              className="hidden md:flex items-center gap-1"
+            >
+              {navItems.map((item) => {
+                const active = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setActiveTab(item.id)}
+                    className={`min-h-[40px] px-3.5 rounded-full text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      active
+                        ? 'bg-[#fdf2fa] text-[#be185d] border border-pink-200'
+                        : 'text-[#8a7891] hover:text-[#be185d] hover:bg-pink-50 border border-transparent'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </nav>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              <input
+                ref={importCardInputRef}
+                type="file"
+                accept=".json,.png,application/json,image/png"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (file) void handleImportCharacterCard(file);
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => importCardInputRef.current?.click()}
+                className="candy-btn candy-btn--soft !min-h-[40px] !px-2.5 sm:!px-3.5"
+                aria-label="Importar personaje"
+                title="Importar personaje (.json o .png)"
+              >
+                <Upload className="w-4 h-4" />
+                <span className="hidden sm:inline">Importar</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleCreateCharacter}
+                className="candy-btn candy-btn--primary !min-h-[40px] !px-2.5 sm:!px-3.5"
+                aria-label="Nuevo personaje"
+              >
+                <Plus className="w-4 h-4" />
+                <span className="hidden sm:inline">Nuevo</span>
+              </button>
+            </div>
+          </header>
         )}
 
         {/* Active Viewport */}
@@ -1858,8 +2642,24 @@ export default function App() {
               chatConfig={chatConfig}
               ttsConfig={ttsConfig}
               isGenerating={isGenerating}
+              mediaAvailable={mediaStatus?.available === true}
+              adultMode={chatConfig.adultMode === true}
               generatingPhoto={generatingPhoto}
               onGeneratePhoto={() => void handleGenerateManualPhoto('scene').catch(() => {})}
+              onOpenGallery={() => {
+                setGalleryCharId(activeCharacter.id);
+                setGalleryOpen(true);
+              }}
+              generatingVideo={generatingVideo}
+              onGenerateVideo={() => void handleGenerateVideo()}
+              onDeleteConversation={() => handleDeleteConversation(activeCharacter.id)}
+              mediaJobLabel={mediaJobLabel}
+              mediaJobElapsed={mediaJobElapsed}
+              activePromptProfileName={
+                promptProfiles?.profiles?.find(
+                  (profile) => profile.id === chatConfig.promptProfile
+                )?.name || null
+              }
               chatError={chatError}
               onClearChatError={() => setChatError(null)}
               autodetectingModel={autodetectingModel}
@@ -1884,6 +2684,7 @@ export default function App() {
               }}
               onGoToCharacterEdit={() => setActiveTab('characters')}
               onOpenChatSettings={() => setActiveTab('settings')}
+              onOpenSidebar={() => setSidebarOpen(true)}
               visorOpen={avatarVisorOpen}
               onOpenAvatarVisor={() => setAvatarVisorOpen(true)}
               onCloseAvatarVisor={() => setAvatarVisorOpen(false)}
@@ -1950,6 +2751,10 @@ export default function App() {
               onGeneratePortrait={(char) =>
                 handleGenerateManualPhoto('portrait', char)
               }
+              onOpenGallery={(char) => {
+                setGalleryCharId(char.id);
+                setGalleryOpen(true);
+              }}
             />
           )}
 
@@ -1989,6 +2794,17 @@ export default function App() {
                 setImageConfig((prev) => ({ ...prev, ...patch }))
               }
               onChangeMotorPresets={setMotorPresets}
+              promptProfiles={promptProfiles}
+              onSelectPromptProfile={handleSelectPromptProfile}
+              mediaStatus={mediaStatus}
+              onRefreshMediaStatus={() => {
+                apiFetch('/api/media/status')
+                  .then(async (res) =>
+                    res.ok ? ((await res.json()) as MediaProviderStatus) : null
+                  )
+                  .then((data) => setMediaStatus(data))
+                  .catch(() => setMediaStatus(null));
+              }}
               onExportUnifiedJson={handleExportUnifiedJson}
               onImportUnifiedJson={handleImportJsonBundleOrCard}
               onResetFromZero={handleResetFromZero}
@@ -2000,6 +2816,18 @@ export default function App() {
         </main>
       </div>
 
+      {galleryOpen && galleryCharId && (
+        <PhotoGalleryModal
+          open={galleryOpen}
+          onClose={() => setGalleryOpen(false)}
+          personajeId={galleryCharId}
+          personajeNombre={
+            characters.find((c) => c.id === galleryCharId)?.name || "Personaje"
+          }
+          refreshKey={galleryRefresh}
+        />
+      )}
+
       <ConfigMenuModal
         isOpen={configMenuOpen}
         initialTab={configMenuTab}
@@ -2008,10 +2836,10 @@ export default function App() {
         onSaveConfig={handleSaveStudioConfig}
         ollamaBaseUrl={chatConfig.customBaseUrl}
         chatProvider={chatConfig.provider}
-        geminiModel={chatConfig.geminiModel}
         chatConfig={chatConfig}
         imageConfig={imageConfig}
         motorPresets={motorPresets}
+        mediaStatus={mediaStatus}
         onChangeChatConfig={(patch) => {
           setChatConfig((prev) => ({ ...prev, ...patch }));
           const nextModel = patch.customModel?.trim();
@@ -2046,6 +2874,31 @@ export default function App() {
         sessions={sessions}
         contextDepth={chatConfig.contextDepth}
       />
+
+      {importStatus && (
+        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 max-w-[92vw] sm:max-w-md">
+          <div
+            className={
+              'rounded-2xl border px-4 py-3 text-xs shadow-xl backdrop-blur ' +
+              (importStatus.kind === 'ok'
+                ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                : 'border-rose-200 bg-rose-50 text-rose-700')
+            }
+          >
+            <div className="flex items-start gap-2">
+              <span className="flex-1">{importStatus.text}</span>
+              <button
+                type="button"
+                onClick={() => setImportStatus(null)}
+                className="text-[#8a7891] hover:text-[#2d1b33] cursor-pointer"
+                aria-label="Cerrar aviso"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <FullscreenImageVisor
         isOpen={avatarVisorOpen}

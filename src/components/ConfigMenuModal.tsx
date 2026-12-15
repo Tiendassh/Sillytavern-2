@@ -25,11 +25,13 @@ import {
 import type {
   AutodetectChatResponse,
   CharacterCard,
+  ChatMediaMode,
   ChatMessage,
   ChatModelConfig,
   ChatProvider,
   ImageGenConfig,
   ImageGenSource,
+  MediaProviderStatus,
   ModelValidationResult,
   MotorPresetCollection,
   SceneState,
@@ -90,10 +92,10 @@ interface ConfigMenuModalProps {
   onSaveConfig: (next: OllamaStudioConfig) => Promise<void>;
   ollamaBaseUrl: string;
   chatProvider?: ChatProvider;
-  geminiModel?: string;
   chatConfig?: ChatModelConfig;
   imageConfig?: ImageGenConfig;
   motorPresets?: MotorPresetCollection;
+  mediaStatus?: MediaProviderStatus | null;
   onChangeChatConfig?: (patch: Partial<ChatModelConfig>) => void;
   onChangeImageConfig?: (patch: Partial<ImageGenConfig>) => void;
   onChangeMotorPresets?: (next: MotorPresetCollection) => void;
@@ -124,7 +126,7 @@ function renderHighlightedMarkers(text: string) {
       return (
         <span
           key={idx}
-          className="px-1 py-0.5 rounded bg-amber-500/20 text-amber-300 font-semibold"
+          className="px-1 py-0.5 rounded bg-violet-400/20 text-violet-200 font-semibold"
         >
           {part}
         </span>
@@ -163,10 +165,10 @@ export function ConfigMenuModal({
   onSaveConfig,
   ollamaBaseUrl,
   chatProvider = 'custom',
-  geminiModel = 'gemini-4-hydrogen',
   chatConfig,
   imageConfig,
   motorPresets = DEFAULT_MOTOR_PRESET_COLLECTION,
+  mediaStatus = null,
   onChangeChatConfig,
   onChangeImageConfig,
   onChangeMotorPresets,
@@ -198,6 +200,11 @@ export function ConfigMenuModal({
   const [rawInputs, setRawInputs] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  // Ocultar presets con tuneles muertos (mismo criterio que el panel principal).
+  const selectableImagePresets = motorPresets.imagePresets.filter((p) => {
+    const host = (p.endpointUrl || '').toLowerCase();
+    return !host.includes('trycloudflare.com') && !host.includes('ngrok');
+  });
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const [showDiff, setShowDiff] = useState(false);
 
@@ -338,19 +345,16 @@ export function ConfigMenuModal({
       setAutodetectResult(result);
       if (result.recommended) {
         const rec = result.recommended;
-        const isGem = rec.provider === 'gemini' || rec.providerLabel === 'Gemini' || rec.baseUrl === 'gemini';
-        if (!isGem) {
-          const chosen = rec.model;
-          setDraft((prev) => ({
-            ...prev,
-            active_model: chosen,
-            models: {
-              ...prev.models,
-              [chosen]: prev.models[chosen] ?? createDefaultModelParams(),
-            },
-          }));
-          setSelectedModel(chosen);
-        }
+        const chosen = rec.model;
+        setDraft((prev) => ({
+          ...prev,
+          active_model: chosen,
+          models: {
+            ...prev.models,
+            [chosen]: prev.models[chosen] ?? createDefaultModelParams(),
+          },
+        }));
+        setSelectedModel(chosen);
       }
       void fetchInstalledModels();
     } catch (err) {
@@ -764,10 +768,10 @@ export function ConfigMenuModal({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          provider: chatProvider,
-          model: chatProvider === 'gemini' ? geminiModel : modelToUse,
+          provider: 'custom',
+          model: modelToUse,
           customBaseUrl: normalizeChatBaseUrl(ollamaBaseUrl || 'http://127.0.0.1:11434'),
-          allowFallback: chatProvider === 'gemini',
+          allowFallback: false,
           temperature: modelParams.temperature,
           maxTokens: modelParams.max_tokens,
           top_p: modelParams.top_p,
@@ -959,21 +963,22 @@ export function ConfigMenuModal({
     draft.ram_budget_gb <= 8;
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex flex-col bg-[#0d1117] text-slate-100"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Menú de configuración"
-    >
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-[#2d1b33]/35 backdrop-blur-sm p-0 sm:p-5">
+      <div
+        className="candy-sheet w-full sm:max-w-6xl h-[92dvh] sm:h-[90dvh] rounded-t-[28px] sm:rounded-[28px] flex flex-col overflow-hidden bg-white text-[#2d1b33]"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Menú de configuración"
+      >
       {/* Top Modal Bar */}
       <header className="shrink-0 h-14 flex items-center justify-between gap-4 px-4 sm:px-6 border-b border-slate-800 bg-[#11161f]">
         <div className="flex items-center gap-3 min-w-0">
-          <Settings className="w-4 h-4 text-amber-400 shrink-0" />
+          <Settings className="w-4 h-4 text-violet-300 shrink-0" />
           <h2 className="font-display text-sm sm:text-base font-semibold text-slate-100 truncate">
             Configuración de Ollama y Prompts
           </h2>
           {isDirty && (
-            <span className="inline-flex items-center gap-1.5 text-xs text-amber-300 whitespace-nowrap shrink-0">
+            <span className="inline-flex items-center gap-1.5 text-xs text-violet-200 whitespace-nowrap shrink-0">
               <AlertTriangle className="w-3.5 h-3.5" />
               <span>Sin guardar ({diffs.length})</span>
             </span>
@@ -1010,13 +1015,13 @@ export function ConfigMenuModal({
                 onClick={() => setActiveTab(tab.id)}
                 className={`relative py-3 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                   active
-                    ? 'text-amber-400'
+                    ? 'text-violet-300'
                     : 'text-slate-400 hover:text-slate-100'
                 }`}
               >
                 {tab.label}
                 {active && (
-                  <span className="absolute inset-x-0 bottom-0 h-0.5 bg-amber-400" />
+                  <span className="absolute inset-x-0 bottom-0 h-0.5 bg-violet-300" />
                 )}
               </button>
             );
@@ -1025,7 +1030,7 @@ export function ConfigMenuModal({
       </div>
 
       {/* Main Content */}
-      <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-6">
+      <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-6 bg-[#fdf8fc]">
         <div className="max-w-6xl mx-auto space-y-6 pb-20">
           {/* TAB 1: MODELOS */}
           {activeTab === 'models' && (
@@ -1036,17 +1041,15 @@ export function ConfigMenuModal({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h3 className="text-sm font-semibold text-slate-100">
-                        Completador de Texto (Llama / Ollama / Colab / OpenRouter / Gemini)
+                        Completador de Texto (Llama / Ollama / Colab / OpenRouter)
                       </h3>
                       <p className="text-xs text-slate-400 mt-0.5">
                         Elegí un modelo preguardado o pegá la URL de tu Ollama local / túnel Colab.
                       </p>
                     </div>
-                    <span className="text-xs font-mono-tabular text-amber-300">
+                    <span className="text-xs font-mono-tabular text-violet-200">
                       Activo:{' '}
-                      {chatConfig.provider === 'gemini'
-                        ? `Gemini (${chatConfig.geminiModel})`
-                        : `${chatConfig.customModel || 'sin modelo'} @ ${normalizeChatBaseUrl(chatConfig.customBaseUrl)}`}
+                      {`${chatConfig.customModel || 'sin modelo'} @ ${normalizeChatBaseUrl(chatConfig.customBaseUrl)}`}
                     </span>
                   </div>
 
@@ -1058,10 +1061,7 @@ export function ConfigMenuModal({
                       <select
                         value={
                           motorPresets.chatPresets.find((p) => {
-                            if (p.provider !== chatConfig.provider) return false;
-                            if (p.provider === 'gemini') {
-                              return (p.geminiModel || 'gemini-4-hydrogen') === (chatConfig.geminiModel || 'gemini-4-hydrogen');
-                            }
+                            if (p.provider !== 'custom') return false;
                             return (
                               normalizeChatBaseUrl(p.customBaseUrl || '') === normalizeChatBaseUrl(chatConfig.customBaseUrl || '') &&
                               (p.customModel || '').trim() === (chatConfig.customModel || '').trim()
@@ -1072,8 +1072,7 @@ export function ConfigMenuModal({
                           const found = motorPresets.chatPresets.find((p) => p.id === e.target.value);
                           if (!found) return;
                           onChangeChatConfig({
-                            provider: found.provider,
-                            ...(found.geminiModel ? { geminiModel: found.geminiModel } : {}),
+                            provider: 'custom',
                             ...(found.customBaseUrl !== undefined ? { customBaseUrl: found.customBaseUrl } : {}),
                             ...(found.customModel !== undefined ? { customModel: found.customModel } : {}),
                             ...(found.openrouterPreset !== undefined ? { openrouterPreset: found.openrouterPreset } : {}),
@@ -1090,7 +1089,7 @@ export function ConfigMenuModal({
                             setSelectedModel(found.customModel);
                           }
                         }}
-                        className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500"
+                        className="w-full min-h-[44px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
                       >
                         <option value="">Personalizado / Manual</option>
                         {motorPresets.chatPresets.map((p) => (
@@ -1111,7 +1110,7 @@ export function ConfigMenuModal({
                           onClick={() => onChangeChatConfig({ provider: 'custom' })}
                           className={`px-3 py-2 text-xs font-semibold rounded-lg border cursor-pointer ${
                             chatConfig.provider === 'custom' && !isOpenRouterEndpoint(chatConfig.customBaseUrl)
-                              ? 'bg-amber-500 text-slate-950 border-amber-400'
+                              ? 'bg-violet-400 text-slate-950 border-violet-300'
                               : 'bg-[#0d1117] border-slate-700 text-slate-200 hover:border-slate-500'
                           }`}
                         >
@@ -1128,22 +1127,11 @@ export function ConfigMenuModal({
                           }
                           className={`px-3 py-2 text-xs font-semibold rounded-lg border cursor-pointer ${
                             chatConfig.provider === 'custom' && isOpenRouterEndpoint(chatConfig.customBaseUrl)
-                              ? 'bg-amber-500 text-slate-950 border-amber-400'
+                              ? 'bg-violet-400 text-slate-950 border-violet-300'
                               : 'bg-[#0d1117] border-slate-700 text-slate-200 hover:border-slate-500'
                           }`}
                         >
                           OpenRouter
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onChangeChatConfig({ provider: 'gemini' })}
-                          className={`px-3 py-2 text-xs font-semibold rounded-lg border cursor-pointer ${
-                            chatConfig.provider === 'gemini'
-                              ? 'bg-emerald-500 text-slate-950 border-emerald-400'
-                              : 'bg-[#0d1117] border-slate-700 text-slate-200 hover:border-slate-500'
-                          }`}
-                        >
-                          Gemini
                         </button>
                       </div>
                     </div>
@@ -1164,7 +1152,7 @@ export function ConfigMenuModal({
                           })
                         }
                         placeholder="http://127.0.0.1:11434 o https://....trycloudflare.com"
-                        className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
+                        className="w-full min-h-[44px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
                       />
                     </div>
                     <div>
@@ -1186,7 +1174,7 @@ export function ConfigMenuModal({
                           }
                         }}
                         placeholder="llama3.2:3b"
-                        className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
+                        className="w-full min-h-[44px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
                       />
                     </div>
                   </div>
@@ -1211,13 +1199,63 @@ export function ConfigMenuModal({
                         }}
                         className={`px-2 py-1 text-[11px] font-mono-tabular rounded border cursor-pointer ${
                           chatConfig.provider === 'custom' && chatConfig.customModel === mName
-                            ? 'bg-amber-500 text-slate-950 border-amber-400 font-semibold'
+                            ? 'bg-violet-400 text-slate-950 border-violet-300 font-semibold'
                             : 'bg-[#0d1117] text-slate-300 border-slate-700 hover:border-slate-500'
                         }`}
                       >
                         {mName}
                       </button>
                     ))}
+                  </div>
+                </section>
+              )}
+
+              {/* Medios en el chat: imagen y/o video */}
+              {chatConfig && onChangeChatConfig && (
+                <section className="rounded-xl border border-slate-800 bg-[#131922] p-5 space-y-4">
+                  <div>
+                    <h3 className="text-sm font-semibold text-slate-100">
+                      Medios en el chat
+                    </h3>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      Solo se habilitan las opciones disponibles.
+                    </p>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-300 mb-1">
+                        Modo de medios
+                      </label>
+                      <select
+                        value={chatConfig.mediaMode || 'image'}
+                        onChange={(e) =>
+                          onChangeChatConfig({
+                            mediaMode: e.target.value as ChatMediaMode,
+                          })
+                        }
+                        className="w-full min-h-[44px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
+                      >
+                        <option value="off">Sin medios</option>
+                        <option value="image" disabled={mediaStatus?.canGenerateImage === false}>Solo imagen</option>
+                        <option value="video" disabled={mediaStatus?.canGenerateVideo !== true}>Solo video</option>
+                        <option value="both" disabled={mediaStatus?.canGenerateImage === false || mediaStatus?.canGenerateVideo !== true}>Imagen y video</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-300 mb-1">
+                        URL de video (vacía = servicio Kaggle "sd")
+                      </label>
+                      <input
+                        type="url"
+                        disabled={mediaStatus?.canGenerateVideo !== true}
+                        value={chatConfig.videoEndpointUrl || ''}
+                        onChange={(e) =>
+                          onChangeChatConfig({ videoEndpointUrl: e.target.value })
+                        }
+                        placeholder="https://....trycloudflare.com"
+                        className="w-full min-h-[44px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
+                      />
+                    </div>
                   </div>
                 </section>
               )}
@@ -1235,20 +1273,18 @@ export function ConfigMenuModal({
                       </p>
                     </div>
                     <span className="text-xs font-mono-tabular text-slate-300">
-                      {imageConfig.source === 'gemini'
-                        ? 'Gemini Imagen'
-                        : imageConfig.endpointUrl || 'Sin URL'}
+                      {imageConfig.endpointUrl || 'Colab / Local'}
                     </span>
                   </div>
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                     <div>
                       <label className="block text-xs font-medium text-slate-300 mb-1">
-                        Selector preguardado (Colab / Local / Gemini)
+                        Selector preguardado (Colab / Local)
                       </label>
                       <select
                         value={
-                          motorPresets.imagePresets.find(
+                          selectableImagePresets.find(
                             (p) =>
                               p.source === imageConfig.source &&
                               (p.endpointUrl || '').trim().replace(/\/+$/, '') ===
@@ -1256,7 +1292,7 @@ export function ConfigMenuModal({
                           )?.id || ''
                         }
                         onChange={(e) => {
-                          const found = motorPresets.imagePresets.find((p) => p.id === e.target.value);
+                          const found = selectableImagePresets.find((p) => p.id === e.target.value);
                           if (!found) return;
                           onChangeImageConfig({
                             source: found.source,
@@ -1269,10 +1305,10 @@ export function ConfigMenuModal({
                           });
                           setSdModalResult(null);
                         }}
-                        className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500"
+                        className="w-full min-h-[44px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
                       >
                         <option value="">Personalizado / Manual</option>
-                        {motorPresets.imagePresets.map((p) => (
+                        {selectableImagePresets.map((p) => (
                           <option key={p.id} value={p.id}>
                             {p.label}
                           </option>
@@ -1289,11 +1325,10 @@ export function ConfigMenuModal({
                         onChange={(e) =>
                           onChangeImageConfig({ source: e.target.value as ImageGenSource })
                         }
-                        className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500"
+                        className="w-full min-h-[44px] rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
                       >
                         <option value="automatic1111">Automatic1111 / Stable Diffusion (Colab / Local)</option>
-                        <option value="auto">Automático (Automatic1111 si hay URL, sino Gemini)</option>
-                        <option value="gemini">Gemini Imagen integrado</option>
+                        <option value="auto">Automático (Colab GPU con fallback local SD-Turbo)</option>
                       </select>
                     </div>
                   </div>
@@ -1304,7 +1339,7 @@ export function ConfigMenuModal({
                       value={imageConfig.endpointUrl}
                       onChange={(e) => onChangeImageConfig({ endpointUrl: e.target.value })}
                       placeholder="https://....trycloudflare.com o http://127.0.0.1:7860"
-                      className="flex-1 rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
+                      className="flex-1 rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
                     />
                     <button
                       type="button"
@@ -1344,7 +1379,7 @@ export function ConfigMenuModal({
                           })
                           .finally(() => setTestingSdModal(false));
                       }}
-                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-400 disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-violet-400 text-slate-950 hover:bg-violet-300 disabled:opacity-50 whitespace-nowrap cursor-pointer"
                     >
                       {testingSdModal ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
                       <span>Probar SD (/sdapi/v1/sd-models)</span>
@@ -1358,13 +1393,13 @@ export function ConfigMenuModal({
                         value={newSdLabelModal}
                         onChange={(e) => setNewSdLabelModal(e.target.value)}
                         placeholder="Etiqueta para guardar nueva URL de Colab..."
-                        className="flex-1 min-w-[200px] rounded-lg bg-[#0d1117] border border-slate-800 px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-amber-500"
+                        className="flex-1 min-w-[200px] rounded-lg bg-[#0d1117] border border-slate-800 px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-violet-400"
                       />
                       <button
                         type="button"
                         onClick={() => {
                           const clean = imageConfig.endpointUrl.trim().replace(/\/+$/, '');
-                          if (!clean && imageConfig.source !== 'gemini') return;
+                          if (!clean) return;
                           onChangeMotorPresets({
                             ...motorPresets,
                             imagePresets: [
@@ -1384,7 +1419,7 @@ export function ConfigMenuModal({
                           });
                           setNewSdLabelModal('');
                         }}
-                        className="px-3 py-1.5 text-xs font-medium rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 cursor-pointer"
+                        className="px-3 py-1.5 text-xs font-medium rounded-lg border border-violet-400/40 bg-violet-400/10 text-violet-200 hover:bg-violet-400/20 cursor-pointer"
                       >
                         Guardar URL en selector
                       </button>
@@ -1430,14 +1465,14 @@ export function ConfigMenuModal({
                     onChange={(e) => setPullModelName(e.target.value)}
                     disabled={pulling}
                     placeholder="Ej. qwen2.5:3b, llama3.2:3b, qwen2.5:14b"
-                    className="flex-1 rounded-lg bg-[#0d1117] border border-slate-700/80 px-3.5 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500 disabled:opacity-60"
+                    className="flex-1 rounded-lg bg-[#0d1117] border border-slate-700/80 px-3.5 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400 disabled:opacity-60"
                   />
                   {!pulling ? (
                     <button
                       type="button"
                       onClick={() => void handlePullModel()}
                       disabled={!pullModelName.trim()}
-                      className="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-400 disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
+                      className="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-violet-400 text-slate-950 hover:bg-violet-300 disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       <Download className="w-3.5 h-3.5" />
                       <span>Descargar modelo</span>
@@ -1455,8 +1490,8 @@ export function ConfigMenuModal({
                 </div>
 
                 {estimatedPullWarn && (
-                  <div className="flex items-center gap-2 rounded-lg border border-amber-700/60 bg-amber-950/30 px-3.5 py-2 text-xs text-amber-200">
-                    <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                  <div className="flex items-center gap-2 rounded-lg border border-violet-700/60 bg-violet-950/30 px-3.5 py-2 text-xs text-violet-200">
+                    <AlertTriangle className="w-4 h-4 text-violet-300 shrink-0" />
                     <span>
                       Advertencia: ese modelo suele superar tu presupuesto de {draft.ram_budget_gb} GB de RAM. La descarga sigue habilitada si deseas probarlo.
                     </span>
@@ -1469,7 +1504,7 @@ export function ConfigMenuModal({
                       <span className="text-slate-200 font-medium">
                         {pullProgress.status}
                       </span>
-                      <span className="font-mono-tabular text-amber-300">
+                      <span className="font-mono-tabular text-violet-200">
                         {pullProgress.percent !== null
                           ? `${pullProgress.percent}%`
                           : 'Preparando...'}
@@ -1477,7 +1512,7 @@ export function ConfigMenuModal({
                     </div>
                     <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
                       <div
-                        className="h-full bg-amber-500 transition-all duration-200"
+                        className="h-full bg-violet-400 transition-all duration-200"
                         style={{ width: `${pullProgress.percent ?? 15}%` }}
                       />
                     </div>
@@ -1509,7 +1544,7 @@ export function ConfigMenuModal({
                     </h3>
                     <p className="text-xs text-slate-400 mt-0.5">
                       Modelo activo actual:{' '}
-                      <span className="font-mono-tabular text-amber-300">
+                      <span className="font-mono-tabular text-violet-200">
                         {draft.active_model}
                       </span>
                     </p>
@@ -1520,7 +1555,7 @@ export function ConfigMenuModal({
                         type="button"
                         onClick={() => void handleAutodetectInModal()}
                         disabled={autodetectingModel || loadingModels}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-amber-500 text-slate-950 hover:bg-amber-400 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-violet-400 text-slate-950 hover:bg-violet-300 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
                       >
                         {autodetectingModel ? (
                           <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1555,7 +1590,7 @@ export function ConfigMenuModal({
                 {modelValidation && !modelValidation.ok && (
                   <div className="rounded-lg border border-red-800/80 bg-red-950/40 px-4 py-3 text-xs text-red-200 space-y-2">
                     <div className="flex items-start gap-2">
-                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-300" />
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-violet-200" />
                       <span className="break-words">{modelValidation.alertMessage}</span>
                     </div>
                     {modelValidation.availableModels.length > 0 && (
@@ -1576,7 +1611,7 @@ export function ConfigMenuModal({
                               }));
                               setSelectedModel(mName);
                             }}
-                            className="px-2 py-0.5 text-[11px] font-mono-tabular rounded bg-amber-500 text-slate-950 font-semibold hover:bg-amber-400 cursor-pointer"
+                            className="px-2 py-0.5 text-[11px] font-mono-tabular rounded bg-violet-400 text-slate-950 font-semibold hover:bg-violet-300 cursor-pointer"
                           >
                             Usar {mName}
                           </button>
@@ -1657,7 +1692,7 @@ export function ConfigMenuModal({
                       {ollamaBaseUrl || 'http://127.0.0.1:11434'}
                     </span>
                     . Puedes descargar uno arriba o configurar parámetros manualmente para{' '}
-                    <span className="font-mono-tabular text-amber-300">
+                    <span className="font-mono-tabular text-violet-200">
                       {draft.active_model}
                     </span>
                     .
@@ -1692,7 +1727,7 @@ export function ConfigMenuModal({
                                 <span>Parámetros: {m.parameterSize}</span>
                               </div>
                               {overRam && (
-                                <div className="inline-flex items-center gap-1.5 text-xs text-amber-300 pt-0.5">
+                                <div className="inline-flex items-center gap-1.5 text-xs text-violet-200 pt-0.5">
                                   <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                                   <span>
                                     Advertencia: tamaño ({m.sizeGb.toFixed(2)} GB) iguala o supera tu presupuesto de RAM ({draft.ram_budget_gb} GB)
@@ -1720,7 +1755,7 @@ export function ConfigMenuModal({
                                 className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                                   isActive
                                     ? 'bg-emerald-500/20 border border-emerald-500/50 text-emerald-200'
-                                    : 'bg-amber-500 text-slate-950 hover:bg-amber-400'
+                                    : 'bg-violet-400 text-slate-950 hover:bg-violet-300'
                                 }`}
                               >
                                 {isActive ? 'En uso' : 'Usar'}
@@ -1763,7 +1798,7 @@ export function ConfigMenuModal({
                                 onChange={(e) => setDuplicateTargetName(e.target.value)}
                                 placeholder="Nombre del modelo destino (ej. qwen2.5:14b)"
                                 list="installed-model-targets"
-                                className="flex-1 rounded-md bg-[#131922] border border-slate-700 px-3 py-1.5 text-xs font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
+                                className="flex-1 rounded-md bg-[#131922] border border-slate-700 px-3 py-1.5 text-xs font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
                               />
                               <datalist id="installed-model-targets">
                                 {installedModels
@@ -1778,7 +1813,7 @@ export function ConfigMenuModal({
                                   handleDuplicateModelConfig(m.name, duplicateTargetName)
                                 }
                                 disabled={!duplicateTargetName.trim()}
-                                className="px-3 py-1.5 text-xs font-semibold rounded-md bg-amber-500 text-slate-950 hover:bg-amber-400 disabled:opacity-40 cursor-pointer"
+                                className="px-3 py-1.5 text-xs font-semibold rounded-md bg-violet-400 text-slate-950 hover:bg-violet-300 disabled:opacity-40 cursor-pointer"
                               >
                                 Copiar parámetros a destino
                               </button>
@@ -1807,7 +1842,7 @@ export function ConfigMenuModal({
                       <select
                         value={selectedModel}
                         onChange={(e) => setSelectedModel(e.target.value)}
-                        className="flex-1 rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
+                        className="flex-1 rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
                       >
                         {modelChoices.map((mName) => (
                           <option key={mName} value={mName}>
@@ -1870,7 +1905,7 @@ export function ConfigMenuModal({
                             }
                             className={`py-2 text-xs font-mono-tabular font-semibold rounded-lg border transition-colors cursor-pointer ${
                               selected
-                                ? 'bg-amber-500 text-slate-950 border-amber-400'
+                                ? 'bg-violet-400 text-slate-950 border-violet-300'
                                 : 'bg-[#0d1117] border-slate-700/80 text-slate-300 hover:border-slate-500'
                             }`}
                           >
@@ -1923,7 +1958,7 @@ export function ConfigMenuModal({
                             </label>
                             <span
                               title={spec.tooltip}
-                              className="text-slate-400 hover:text-amber-300 cursor-help"
+                              className="text-slate-400 hover:text-violet-200 cursor-help"
                             >
                               <Info className="w-3.5 h-3.5" />
                             </span>
@@ -1957,7 +1992,7 @@ export function ConfigMenuModal({
                           className={`w-28 rounded-lg bg-[#0d1117] border px-2.5 py-1.5 text-right text-sm font-mono-tabular focus:outline-none ${
                             hasRed
                               ? 'border-red-500 text-red-200 focus:border-red-400'
-                              : 'border-slate-700 text-slate-100 focus:border-amber-500'
+                              : 'border-slate-700 text-slate-100 focus:border-violet-400'
                           }`}
                         />
                       </div>
@@ -1984,7 +2019,7 @@ export function ConfigMenuModal({
                             [spec.key]: clamped,
                           }));
                         }}
-                        className="w-full accent-amber-500 cursor-pointer"
+                        className="w-full accent-violet-400 cursor-pointer"
                       />
 
                       <div className="flex items-center justify-between text-[11px] font-mono-tabular text-slate-400">
@@ -2011,7 +2046,7 @@ export function ConfigMenuModal({
                                 [spec.key]: clamped,
                               }));
                             }}
-                            className="underline text-amber-300 hover:text-amber-200 whitespace-nowrap cursor-pointer"
+                            className="underline text-violet-200 hover:text-violet-200 whitespace-nowrap cursor-pointer"
                           >
                             Ajustar al rango
                           </button>
@@ -2045,7 +2080,7 @@ export function ConfigMenuModal({
                       <select
                         value={targetChar.id}
                         onChange={(e) => setSelectedCharId(e.target.value)}
-                        className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
+                        className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
                       >
                         {characters.map((c) => (
                           <option key={c.id} value={c.id}>
@@ -2061,7 +2096,7 @@ export function ConfigMenuModal({
                       </div>
                       <div
                         className={`text-sm font-semibold ${
-                          promptOver60Pct ? 'text-amber-300' : 'text-emerald-300'
+                          promptOver60Pct ? 'text-violet-200' : 'text-emerald-300'
                         }`}
                       >
                         {totalPromptTokens} / {currentModelParams.num_ctx} (
@@ -2076,8 +2111,8 @@ export function ConfigMenuModal({
                   </div>
 
                   {promptOver60Pct && (
-                    <div className="flex items-center gap-2 rounded-lg border border-amber-700/60 bg-amber-950/30 px-3.5 py-2 text-xs text-amber-200">
-                      <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                    <div className="flex items-center gap-2 rounded-lg border border-violet-700/60 bg-violet-950/30 px-3.5 py-2 text-xs text-violet-200">
+                      <AlertTriangle className="w-4 h-4 text-violet-300 shrink-0" />
                       <span>
                         El prompt armado supera el 60% del num_ctx configurado ({ctxLimitThreshold} tokens). Queda menos memoria libre para nuevos mensajes.
                       </span>
@@ -2092,7 +2127,7 @@ export function ConfigMenuModal({
                     <button
                       type="button"
                       onClick={() => insertMarker('{{char}}')}
-                      className="px-2.5 py-1 text-xs font-mono-tabular font-semibold rounded-md border border-amber-500/40 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25 cursor-pointer"
+                      className="px-2.5 py-1 text-xs font-mono-tabular font-semibold rounded-md border border-violet-400/40 bg-violet-400/15 text-violet-200 hover:bg-violet-400/25 cursor-pointer"
                     >
                       + {'{{char}}'}
                     </button>
@@ -2119,7 +2154,7 @@ export function ConfigMenuModal({
                         })
                       }
                       rows={8}
-                      className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
+                      className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
                     />
                     <div className="mt-2 rounded-lg border border-slate-800 bg-[#0d1117] px-3 py-2 text-xs text-slate-300 leading-relaxed whitespace-pre-wrap max-h-28 overflow-y-auto">
                       {renderHighlightedMarkers(currentPromptBlock.system_prompt)}
@@ -2142,7 +2177,7 @@ export function ConfigMenuModal({
                         })
                       }
                       rows={4}
-                      className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
+                      className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
                     />
                     <div className="mt-2 rounded-lg border border-slate-800 bg-[#0d1117] px-3 py-2 text-xs text-slate-300 leading-relaxed whitespace-pre-wrap max-h-24 overflow-y-auto">
                       {renderHighlightedMarkers(
@@ -2156,7 +2191,7 @@ export function ConfigMenuModal({
                       type="button"
                       onClick={() => void handleTestPrompt()}
                       disabled={testingPrompt}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-400 disabled:opacity-50 cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-violet-400 text-slate-950 hover:bg-violet-300 disabled:opacity-50 cursor-pointer"
                     >
                       {testingPrompt ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -2188,7 +2223,7 @@ export function ConfigMenuModal({
                       value={newPromptPresetName}
                       onChange={(e) => setNewPromptPresetName(e.target.value)}
                       placeholder="Nombre del nuevo preset de prompt..."
-                      className="flex-1 rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-amber-500"
+                      className="flex-1 rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-violet-400"
                     />
                     <button
                       type="button"
@@ -2211,7 +2246,7 @@ export function ConfigMenuModal({
                         setNewPromptPresetName('');
                       }}
                       disabled={!newPromptPresetName.trim()}
-                      className="px-3 py-1.5 text-xs font-medium rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 disabled:opacity-40 whitespace-nowrap cursor-pointer"
+                      className="px-3 py-1.5 text-xs font-medium rounded-lg border border-violet-400/40 bg-violet-400/10 text-violet-200 hover:bg-violet-400/20 disabled:opacity-40 whitespace-nowrap cursor-pointer"
                     >
                       Guardar como nuevo preset de prompt
                     </button>
@@ -2230,7 +2265,7 @@ export function ConfigMenuModal({
                                 pp.post_history_instructions,
                             })
                           }
-                          className="px-2.5 py-1 text-xs rounded-md border border-slate-700 bg-[#0d1117] text-slate-300 hover:border-amber-500 hover:text-amber-300 cursor-pointer"
+                          className="px-2.5 py-1 text-xs rounded-md border border-slate-700 bg-[#0d1117] text-slate-300 hover:border-violet-400 hover:text-violet-200 cursor-pointer"
                         >
                           Cargar: {pp.name}
                         </button>
@@ -2315,7 +2350,7 @@ export function ConfigMenuModal({
                               [{block.roleTag}]
                             </span>
                           </div>
-                          <span className="text-[11px] font-mono-tabular text-amber-300 shrink-0">
+                          <span className="text-[11px] font-mono-tabular text-violet-200 shrink-0">
                             {block.tokens} tok
                           </span>
                         </button>
@@ -2343,7 +2378,7 @@ export function ConfigMenuModal({
                   </h3>
                   <p className="text-xs text-slate-400 mt-0.5">
                     Incluye parámetros de{' '}
-                    <span className="font-mono-tabular text-amber-300">
+                    <span className="font-mono-tabular text-violet-200">
                       {selectedModel}
                     </span>
                     , stop strings y el prompt de {targetChar.name}.
@@ -2356,13 +2391,13 @@ export function ConfigMenuModal({
                     value={newPresetName}
                     onChange={(e) => setNewPresetName(e.target.value)}
                     placeholder="Nombre del preset (ej. Cami Rol Intenso)"
-                    className="flex-1 rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500"
+                    className="flex-1 rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-400"
                   />
                   <button
                     type="button"
                     onClick={handleSaveNewPreset}
                     disabled={!newPresetName.trim() || hasValidationErrors}
-                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-400 disabled:opacity-40 whitespace-nowrap cursor-pointer"
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-violet-400 text-slate-950 hover:bg-violet-300 disabled:opacity-40 whitespace-nowrap cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     <span>Guardar preset</span>
@@ -2439,7 +2474,7 @@ export function ConfigMenuModal({
                                 type="text"
                                 value={renameDraft}
                                 onChange={(e) => setRenameDraft(e.target.value)}
-                                className="flex-1 rounded bg-[#131922] border border-slate-700 px-2.5 py-1 text-xs text-slate-100 focus:outline-none focus:border-amber-500"
+                                className="flex-1 rounded bg-[#131922] border border-slate-700 px-2.5 py-1 text-xs text-slate-100 focus:outline-none focus:border-violet-400"
                               />
                               <button
                                 type="button"
@@ -2489,7 +2524,7 @@ export function ConfigMenuModal({
                               });
                               setRawInputs({});
                             }}
-                            className="px-3 py-1.5 text-xs font-semibold rounded-md bg-amber-500 text-slate-950 hover:bg-amber-400 cursor-pointer"
+                            className="px-3 py-1.5 text-xs font-semibold rounded-md bg-violet-400 text-slate-950 hover:bg-violet-300 cursor-pointer"
                           >
                             Cargar
                           </button>
@@ -2576,7 +2611,7 @@ export function ConfigMenuModal({
                   <select
                     value={selectedModel}
                     onChange={(e) => setSelectedModel(e.target.value)}
-                    className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
+                    className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
                   >
                     {modelChoices.map((mName) => (
                       <option key={mName} value={mName}>
@@ -2602,12 +2637,12 @@ export function ConfigMenuModal({
                         }
                       }}
                       placeholder="Ej. \n{{user}}: o \nUsuario:"
-                      className="flex-1 rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-amber-500"
+                      className="flex-1 rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
                     />
                     <button
                       type="button"
                       onClick={handleAddStopString}
-                      className="px-3.5 py-2 text-xs font-semibold rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-400 cursor-pointer"
+                      className="px-3.5 py-2 text-xs font-semibold rounded-lg bg-violet-400 text-slate-950 hover:bg-violet-300 cursor-pointer"
                     >
                       Agregar
                     </button>
@@ -2645,7 +2680,7 @@ export function ConfigMenuModal({
                         className="group inline-flex items-center gap-2 rounded-lg border border-slate-700 bg-[#0d1117] px-3 py-2 text-left hover:border-red-700 hover:bg-red-950/30 cursor-pointer"
                       >
                         <div className="space-y-0.5">
-                          <div className="text-xs font-mono-tabular text-amber-300">
+                          <div className="text-xs font-mono-tabular text-violet-200">
                             {formatStopDisplayEscaped(stopStr)}
                           </div>
                           <div className="text-[11px] text-slate-400">
@@ -2763,7 +2798,7 @@ export function ConfigMenuModal({
               ) : saveNotice ? (
                 <span className="text-emerald-300">{saveNotice}</span>
               ) : (
-                <span className="text-amber-300">
+                <span className="text-violet-200">
                   Tienes {diffs.length} cambio{diffs.length === 1 ? '' : 's'} sin guardar.
                 </span>
               )}
@@ -2794,7 +2829,7 @@ export function ConfigMenuModal({
                 type="button"
                 onClick={() => void handleSave()}
                 disabled={!isDirty || saving || hasValidationErrors}
-                className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold rounded-md bg-amber-500 text-slate-950 hover:bg-amber-400 disabled:opacity-40 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold rounded-md bg-violet-400 text-slate-950 hover:bg-violet-300 disabled:opacity-40 cursor-pointer"
               >
                 {saving ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -2807,6 +2842,7 @@ export function ConfigMenuModal({
           </div>
         </footer>
       )}
+      </div>
     </div>
   );
 }

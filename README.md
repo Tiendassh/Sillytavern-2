@@ -36,6 +36,34 @@ sudo systemctl daemon-reload
 sudo systemctl restart ollama
 ```
 
+### Perfil listo para 2 GB de RAM
+
+El repo incluye `scripts/ollama-2gb.conf` (drop-in de systemd) con:
+
+```bash
+sudo mkdir -p /etc/systemd/system/ollama.service.d
+sudo cp scripts/ollama-2gb.conf /etc/systemd/system/ollama.service.d/10-2gb.conf
+sudo systemctl daemon-reload && sudo systemctl restart ollama
+```
+
+Valores: `OLLAMA_MAX_LOADED_MODELS=1`, `OLLAMA_NUM_PARALLEL=1`,
+`OLLAMA_KEEP_ALIVE=5m`, `OLLAMA_FLASH_ATTENTION=1`, `OLLAMA_CTX_SIZE=2048`.
+
+### Límites del panel para 2 GB
+
+| Ajuste | Valor por defecto | Motivo |
+| :--- | :--- | :--- |
+| `contextDepth` | 12 mensajes | Menos KV cache por turno. |
+| `num_ctx` | 2048 tokens | Techo seguro para 2 GB según `getRamCompatibilityWarnings`. |
+| `maxTokens` | 260 tokens | Respuestas cortas, menor latencia y menos RAM. |
+| `temperature` / `top_p` | 0.75 / 0.9 | Creatividad sin disparar divagues. |
+| `repeat_penalty` | 1.15 (mínimo en modelos 1B-3B) | Corta el bucle de palabras repetidas. |
+| `repeat_last_n` | 256 tokens | Ventana de penalización acotada. |
+| Límite de body | 2 MB | Evita picos de memoria al guardar settings. |
+
+Modelos sugeridos: `llama3.2:1b`, `llama1b-abliterated`,
+`qwen15-abliterated`, `llama3.2:3b`. Evitá 7B o superiores en esta VPS.
+
 ### Variables de entorno opcionales del panel
 
 ```env

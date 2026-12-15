@@ -125,7 +125,7 @@ export function LorebookView({
         {/* Create New World */}
         <section className="rounded-xl border border-slate-800 bg-[#131922] p-6 space-y-4">
           <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
-            <Globe className="w-4 h-4 text-amber-400" />
+            <Globe className="w-4 h-4 text-violet-300" />
             <span>Crear nuevo mundo</span>
           </div>
 
@@ -139,7 +139,7 @@ export function LorebookView({
                 value={newWorldName}
                 onChange={(e) => setNewWorldName(e.target.value)}
                 placeholder="Ej. Mundo de Cami"
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
+                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-violet-400"
               />
             </div>
 
@@ -152,7 +152,7 @@ export function LorebookView({
                 value={newWorldDesc}
                 onChange={(e) => setNewWorldDesc(e.target.value)}
                 placeholder="Ej. Posadas, Misiones junto al río Paraná"
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
+                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-violet-400"
               />
             </div>
           </div>
@@ -162,7 +162,7 @@ export function LorebookView({
               type="button"
               onClick={handleCreateWorld}
               disabled={!newWorldName.trim()}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-400 disabled:opacity-40 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-violet-400 text-slate-950 hover:bg-violet-300 disabled:opacity-40 cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>Crear mundo</span>
@@ -182,7 +182,7 @@ export function LorebookView({
                   onClick={() => setSelectedWorldId(w.id)}
                   className={`px-3.5 py-2 text-xs font-medium rounded-lg border transition-colors cursor-pointer ${
                     isSelected
-                      ? 'bg-amber-500 text-slate-950 border-amber-500 font-semibold'
+                      ? 'bg-violet-400 text-slate-950 border-violet-400 font-semibold'
                       : 'bg-[#131922] border-slate-800 text-slate-300 hover:border-slate-700'
                   }`}
                 >
@@ -214,7 +214,7 @@ export function LorebookView({
                       updateWorld(activeWorld.id, { description: e.target.value })
                     }
                     placeholder="Descripción general del mundo..."
-                    className="w-full rounded-lg bg-[#0d1117] border border-slate-800 px-3 py-2 text-sm text-slate-300 focus:outline-none focus:border-amber-500"
+                    className="w-full rounded-lg bg-[#0d1117] border border-slate-800 px-3 py-2 text-sm text-slate-300 focus:outline-none focus:border-violet-400"
                   />
                   <p className="text-xs text-slate-400">
                     Personajes conectados:{' '}
@@ -237,7 +237,7 @@ export function LorebookView({
               {/* Per-Collection (World) Motor Selectors */}
               <div className="pt-4 border-t border-slate-800 space-y-3">
                 <div className="flex items-center gap-2 text-xs font-semibold text-slate-200">
-                  <Cpu className="w-3.5 h-3.5 text-amber-400" />
+                  <Cpu className="w-3.5 h-3.5 text-violet-300" />
                   <span>Motores preguardados para {activeWorld.name} (opcional)</span>
                 </div>
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
@@ -252,7 +252,7 @@ export function LorebookView({
                           preferredChatPresetId: e.target.value || undefined,
                         })
                       }
-                      className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-2.5 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500"
+                      className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-2.5 py-2 text-xs text-slate-100 focus:outline-none focus:border-violet-400"
                     >
                       <option value="">Usar configuración global</option>
                       {motorPresets.chatPresets.map((p) => (
@@ -274,7 +274,7 @@ export function LorebookView({
                           preferredImagePresetId: e.target.value || undefined,
                         })
                       }
-                      className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-2.5 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500"
+                      className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-2.5 py-2 text-xs text-slate-100 focus:outline-none focus:border-violet-400"
                     >
                       <option value="">Usar configuración global</option>
                       {motorPresets.imagePresets.map((p) => (
@@ -296,7 +296,7 @@ export function LorebookView({
                           preferredTtsPresetId: e.target.value || undefined,
                         })
                       }
-                      className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-2.5 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500"
+                      className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-2.5 py-2 text-xs text-slate-100 focus:outline-none focus:border-violet-400"
                     >
                       <option value="">Usar configuración global</option>
                       {motorPresets.ttsPresets.map((p) => (
@@ -313,7 +313,7 @@ export function LorebookView({
             {/* Add Entry to Active World */}
             <section className="rounded-xl border border-slate-800 bg-[#131922] p-6 space-y-4">
               <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
-                <BookOpen className="w-4 h-4 text-amber-400" />
+                <BookOpen className="w-4 h-4 text-violet-300" />
                 <span>Agregar dato a {activeWorld.name}</span>
               </div>
 
@@ -327,7 +327,7 @@ export function LorebookView({
                     value={newTitle}
                     onChange={(e) => setNewTitle(e.target.value)}
                     placeholder="Ej. Costanera de Posadas"
-                    className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
+                    className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-violet-400"
                   />
                 </div>
 
@@ -340,7 +340,7 @@ export function LorebookView({
                     value={newKeys}
                     onChange={(e) => setNewKeys(e.target.value)}
                     placeholder="posadas, costanera, rio, mate"
-                    className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
+                    className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-violet-400"
                   />
                 </div>
               </div>
@@ -354,7 +354,7 @@ export function LorebookView({
                   onChange={(e) => setNewContent(e.target.value)}
                   rows={3}
                   placeholder="Describe lo que debe recordar el personaje sobre este lugar o tema..."
-                  className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
+                  className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-violet-400"
                 />
               </div>
 
@@ -363,7 +363,7 @@ export function LorebookView({
                   type="button"
                   onClick={handleAddEntry}
                   disabled={!newTitle.trim() || !newContent.trim()}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-400 disabled:opacity-40 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-violet-400 text-slate-950 hover:bg-violet-300 disabled:opacity-40 cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>Agregar dato</span>
@@ -429,7 +429,7 @@ export function LorebookView({
                         updateEntry(entry.id, { content: e.target.value })
                       }
                       rows={2}
-                      className="w-full rounded-lg bg-[#0d1117] border border-slate-800 px-3 py-2 text-sm text-slate-300 focus:outline-none focus:border-amber-500"
+                      className="w-full rounded-lg bg-[#0d1117] border border-slate-800 px-3 py-2 text-sm text-slate-300 focus:outline-none focus:border-violet-400"
                     />
                   </div>
                 ))
