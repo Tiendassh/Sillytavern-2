@@ -7823,9 +7823,25 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
     const indexHtml = path.resolve(distDir, 'index.html');
-    app.use(express.static(distDir));
+    const noStoreHtml = (res: Response) => {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
+      res.setHeader('CDN-Cache-Control', 'no-store');
+      res.setHeader('Cloudflare-CDN-Cache-Control', 'no-store');
+    };
+    app.use(
+      express.static(distDir, {
+        setHeaders: (res, filePath) => {
+          if (filePath.toLowerCase().endsWith('.html') || filePath.toLowerCase().endsWith('.webmanifest')) {
+            noStoreHtml(res);
+          }
+        },
+      })
+    );
     app.get('*', (_req: Request, res: Response) => {
       if (fs.existsSync(indexHtml)) {
+        noStoreHtml(res);
         res.sendFile(indexHtml);
       } else {
         res.status(404).send('Build output not found. Run npm run build.');
