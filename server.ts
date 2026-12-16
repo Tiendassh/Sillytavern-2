@@ -67,6 +67,12 @@ import {
   getNsfwPhiSamplerForLevel,
   normalizeNsfwPhiLevel,
 } from './src/data/nsfwPhiPresets.ts';
+import {
+  adultPresetToChatConfigPatch,
+  buildAdultPreset,
+  normalizeImportedAdultPreset,
+  type SillyTavernAdultPreset,
+} from './src/data/adultPresetCreator.ts';
 
 /**
  * Resuelve el preset +18 desde el body (por id u objeto adultPreset) o, como
@@ -108,6 +114,87 @@ const MEDIA_DIR = path.resolve(DATA_DIR, 'media');
 const GALERIA_FILE = path.resolve(DATA_DIR, 'galeria.json');
 const WORKSPACE_FILE = path.resolve(DATA_DIR, 'workspace.json');
 const SETTINGS_FILE = path.resolve(DATA_DIR, 'settings.json');
+const ADULT_CHAT_PRESETS_FILE = path.resolve(DATA_DIR, 'adult-chat-presets.json');
+
+interface StoredAdultChatPreset {
+  id: string;
+  name: string;
+  createdAt: number;
+  updatedAt: number;
+  source: 'generated' | 'imported' | 'manual';
+  preset: SillyTavernAdultPreset;
+}
+
+interface AdultChatPresetLibrary {
+  activeId: string | null;
+  presets: StoredAdultChatPreset[];
+}
+
+function adultChatPresetsFileForUser(telegramUserId?: number): string {
+  return telegramUserId
+    ? path.join(TELEGRAM_DATA_DIR, `adult-chat-presets-${telegramUserId}.json`)
+    : ADULT_CHAT_PRESETS_FILE;
+}
+
+function readAdultChatPresetLibrary(telegramUserId?: number): AdultChatPresetLibrary {
+  const file = adultChatPresetsFileForUser(telegramUserId);
+  try {
+    if (!fs.existsSync(file)) return { activeId: null, presets: [] };
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf-8')) as Partial<AdultChatPresetLibrary>;
+    const presets = Array.isArray(parsed.presets)
+      ? parsed.presets.filter(
+          (item): item is StoredAdultChatPreset =>
+            Boolean(
+              item &&
+                typeof item === 'object' &&
+                typeof (item as StoredAdultChatPreset).id === 'string' &&
+                (item as StoredAdultChatPreset).preset &&
+                typeof (item as StoredAdultChatPreset).preset === 'object'
+            )
+        )
+      : [];
+    const activeId =
+      typeof parsed.activeId === 'string' && presets.some((p) => p.id === parsed.activeId)
+        ? parsed.activeId
+        : null;
+    return { activeId, presets };
+  } catch {
+    return { activeId: null, presets: [] };
+  }
+}
+
+function writeAdultChatPresetLibrary(
+  library: AdultChatPresetLibrary,
+  telegramUserId?: number
+): void {
+  const file = adultChatPresetsFileForUser(telegramUserId);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(library, null, 2), 'utf-8');
+}
+
+function resolveChatAdultPresetFromBody(
+  body: {
+    adultCreatorEnabled?: boolean;
+    adultChatPresetId?: string;
+    adultChatPreset?: unknown;
+  },
+  telegramUserId?: number
+): SillyTavernAdultPreset | null {
+  if (body.adultCreatorEnabled === false) return null;
+  if (body.adultChatPreset) {
+    const normalized = normalizeImportedAdultPreset(body.adultChatPreset);
+    if (normalized.ok && normalized.preset) return normalized.preset;
+  }
+  const library = readAdultChatPresetLibrary(telegramUserId);
+  const requestedId =
+    typeof body.adultChatPresetId === 'string' && body.adultChatPresetId.trim()
+      ? body.adultChatPresetId.trim()
+      : '';
+  const targetId = requestedId && requestedId !== 'active' ? requestedId : library.activeId;
+  if (!targetId) return null;
+  const found = library.presets.find((item) => item.id === targetId);
+  return found ? found.preset : null;
+}
 const OLLAMA_CONFIG_FILE = path.resolve(DATA_DIR, 'ollama-config.json');
 const USER_PROFILE_FILE = path.resolve(DATA_DIR, 'user-profile.json');
 const SCENE_STATE_FILE = path.resolve(DATA_DIR, 'scene-state.json');
@@ -2677,6 +2764,11 @@ interface ChatRequestBody {
   nsfwPhiAutoSampler?: boolean;
   nsfwPhiCustomText?: string;
   nsfwPhiControlNote?: boolean;
+  adultCreatorEnabled?: boolean;
+  adultChatPresetId?: string;
+  adultChatPreset?: unknown;
+  frequency_penalty?: number;
+  presence_penalty?: number;
   model?: string;
   customBaseUrl?: string;
   openrouterPreset?: string;
@@ -2790,12 +2882,22 @@ function buildPostHistoryNote(
 
 function buildSystemInstruction(
   body: ChatRequestBody,
-  compactForLocalLlm = false
+  compactForLocalLlm = false,
+  adultChatPreset: SillyTavernAdultPreset | null = null
 ): string {
   const charName = (body.character?.name || 'Personaje').trim();
   const profile = resolveBodyUserProfile(body);
   const userName = getCharacterAddressName(profile, body.userPersona?.name);
   const parts: string[] = [];
+  const creatorMainPrompt = adultChatPreset?.data.prompts.find(
+    (prompt) => prompt.identifier === 'main'
+  );
+  const creatorMainText = creatorMainPrompt?.content?.trim()
+    ? applyMacros(creatorMainPrompt.content.trim(), charName, userName)
+    : '';
+  if (creatorMainText) {
+    parts.push(creatorMainText);
+  }
   const adultPreset = resolveAdultPresetFromBody({
     adultPresetId: body.adultPresetId,
     adultPreset: body.adultPreset,
@@ -3039,7 +3141,9 @@ async function handleCustomChat(
   messages: IncomingMessage[],
   continueMode: boolean,
   postHistoryNote = '',
-  requestOrigin = ''
+  requestOrigin = '',
+  adultChatPreset: SillyTavernAdultPreset | null = null,
+  telegramUserId?: number
 ): Promise<void> {
   const rawBaseInput =
     body.customBaseUrl?.trim() ||
@@ -3173,7 +3277,75 @@ ${content}`;
       content: depthZeroLoreBlocks.join('\n\n'),
     });
   }
-  if (resolvedNsfwPhi.text) {
+  // Preset adulto activo (Creador de presets): main va en el system instruction;
+  // nsfw/jailbreak se inyectan antes de la PHI y los módulos al final según layering.
+  const creatorAppliedPromptIds: string[] = [];
+  const creatorMainPrompt = adultChatPreset?.data.prompts.find(
+    (prompt) => prompt.identifier === 'main'
+  );
+  if (adultChatPreset) {
+    const creatorCharName = (body.character?.name || 'Personaje').trim();
+    const creatorProfile = resolveBodyUserProfile(body);
+    const creatorUserName = getCharacterAddressName(
+      creatorProfile,
+      body.userPersona?.name
+    );
+    const ordered = [...adultChatPreset.data.prompts].sort((a, b) => {
+      if (a.injection_position !== b.injection_position) {
+        return a.injection_position - b.injection_position;
+      }
+      return b.injection_depth - a.injection_depth;
+    });
+    const prePhi = ordered.filter(
+      (p) =>
+        p.identifier === 'jailbreak' ||
+        p.identifier === 'nsfw' ||
+        (p.identifier !== 'main' &&
+          p.injection_position === 0 &&
+          p.injection_depth <= 3)
+    );
+    const tailModules = ordered.filter(
+      (p) =>
+        p.identifier !== 'main' &&
+        !prePhi.includes(p) &&
+        (p.injection_position === 1 || p.injection_depth > 3)
+    );
+    const seenContents = new Set<string>();
+    for (const prompt of prePhi) {
+      const content = applyMacros(prompt.content.trim(), creatorCharName, creatorUserName);
+      if (!content) continue;
+      if (
+        prompt.identifier === 'nsfw' &&
+        resolvedNsfwPhi.text &&
+        content.trim() === resolvedNsfwPhi.text.trim()
+      ) {
+        creatorAppliedPromptIds.push(prompt.identifier);
+        continue;
+      }
+      if (seenContents.has(content)) continue;
+      seenContents.add(content);
+      openAiMessages.push({ role: prompt.role, content });
+      creatorAppliedPromptIds.push(prompt.identifier);
+    }
+    if (resolvedNsfwPhi.text) {
+      openAiMessages.push({
+        role: 'system',
+        content: resolvedNsfwPhi.text,
+      });
+      creatorAppliedPromptIds.push('phi-nsfw');
+    }
+    for (const prompt of tailModules) {
+      const content = applyMacros(prompt.content.trim(), creatorCharName, creatorUserName);
+      if (!content) continue;
+      if (seenContents.has(content)) continue;
+      seenContents.add(content);
+      openAiMessages.push({ role: prompt.role, content });
+      creatorAppliedPromptIds.push(prompt.identifier);
+    }
+    if (creatorMainPrompt?.content?.trim()) {
+      creatorAppliedPromptIds.unshift('main');
+    }
+  } else if (resolvedNsfwPhi.text) {
     openAiMessages.push({
       role: 'system',
       content: resolvedNsfwPhi.text,
@@ -3216,12 +3388,14 @@ ${content}`;
   };
 
   let temperature = clampNum(body.temperature, 0, 2, 0.75);
-  let maxTokens = clampNum(body.maxTokens, 32, 4096, 220, true);
+  let maxTokens = clampNum(body.maxTokens, 32, 8192, 220, true);
   let topP = clampNum(body.top_p, 0, 1, 0.9);
-  const topK = clampNum(body.top_k, 0, 200, 40, true);
-  const minP = clampNum(body.min_p, 0, 1, 0.05);
-  const repeatPenalty = clampNum(body.repeat_penalty, 0.8, 2.0, 1.15);
-  const repeatLastN = clampNum(body.repeat_last_n, 0, 2048, 256, true);
+  let topK = clampNum(body.top_k, 0, 500, 40, true);
+  let minP = clampNum(body.min_p, 0, 1, 0.05);
+  let repeatPenalty = clampNum(body.repeat_penalty, 0.8, 2.0, 1.15);
+  let repeatLastN = clampNum(body.repeat_last_n, 0, 2048, 256, true);
+  let frequencyPenalty = clampNum(body.frequency_penalty, 0, 2, 0);
+  let presencePenalty = clampNum(body.presence_penalty, 0, 2, 0);
   const numCtx = clampNum(body.num_ctx, 512, 32768, 2048, true);
   const seed = clampNum(body.seed, -1, 2147483647, -1, true);
   const requestedStops = Array.isArray(body.stop)
@@ -3251,6 +3425,20 @@ ${content}`;
     maxTokens = nsfwSampler.maxTokens;
     effectiveMaxTokens = nsfwSampler.maxTokens;
     effectiveRepeatPenalty = nsfwSampler.repeatPenalty;
+  } else if (adultChatPreset) {
+    const d = adultChatPreset.data;
+    temperature = clampNum(d.temperature, 0, 2, temperature);
+    topP = clampNum(d.top_p, 0, 1, topP);
+    topK = clampNum(d.top_k, 0, 500, topK, true);
+    minP = clampNum(d.min_p, 0, 1, minP);
+    maxTokens = clampNum(d.openai_max_tokens, 32, 8192, maxTokens, true);
+    repeatPenalty = clampNum(d.repetition_penalty, 0.8, 2.0, repeatPenalty);
+    repeatLastN = clampNum(d.repetition_penalty_range, 0, 2048, repeatLastN, true);
+    frequencyPenalty = clampNum(d.frequency_penalty, 0, 2, 0);
+    presencePenalty = clampNum(d.presence_penalty, 0, 2, 0);
+    // El preset activo manda también sobre el cap anti-bucle de modelos chicos.
+    effectiveMaxTokens = maxTokens;
+    effectiveRepeatPenalty = repeatPenalty;
   }
 
   const buildRequestPayload = (includePreset: boolean) =>
@@ -3279,6 +3467,8 @@ ${content}`;
           temperature,
           top_p: topP,
           max_tokens: maxTokens,
+          ...(frequencyPenalty > 0 ? { frequency_penalty: frequencyPenalty } : {}),
+          ...(presencePenalty > 0 ? { presence_penalty: presencePenalty } : {}),
           ...(stopList.length > 0 ? { stop: stopList } : {}),
           ...(isOpenRouter && includePreset && openRouterTarget.preset
             ? { preset: openRouterTarget.preset }
@@ -3302,7 +3492,9 @@ ${content}`;
         messages,
         continueMode,
         postHistoryNote,
-        requestOrigin
+        requestOrigin,
+        adultChatPreset,
+        telegramUserId
       );
       return true;
     }
@@ -3315,6 +3507,17 @@ ${content}`;
   res.setHeader(
     'X-NSFW-Sampler-Applied',
     nsfwSampler ? `${temperature}/${topP}/${effectiveMaxTokens}/${effectiveRepeatPenalty}` : 'off'
+  );
+  res.setHeader('X-Adult-Preset-Id', adultChatPreset ? adultChatPreset.name : 'none');
+  res.setHeader(
+    'X-Adult-Preset-Modules',
+    adultChatPreset ? creatorAppliedPromptIds.join(',') || 'none' : 'none'
+  );
+  res.setHeader(
+    'X-Adult-Preset-Sampler',
+    adultChatPreset
+      ? `${temperature}/${minP}/${topP}/${topK}/${effectiveMaxTokens}/${effectiveRepeatPenalty}`
+      : 'off'
   );
 
   try {
@@ -3354,6 +3557,8 @@ ${content}`;
             temperature,
             top_p: topP,
             max_tokens: maxTokens,
+            ...(frequencyPenalty > 0 ? { frequency_penalty: frequencyPenalty } : {}),
+            ...(presencePenalty > 0 ? { presence_penalty: presencePenalty } : {}),
             ...(stopList.length > 0 ? { stop: stopList } : {}),
             ...(isOpenRouter && includePreset && openRouterTarget.preset
               ? { preset: openRouterTarget.preset }
@@ -3870,6 +4075,7 @@ async function startServer(): Promise<void> {
         ollamaConfigFile: OLLAMA_CONFIG_FILE,
         userProfileFile: USER_PROFILE_FILE,
         sceneStateFile: SCENE_STATE_FILE,
+        adultPresetsFile: ADULT_CHAT_PRESETS_FILE,
       };
     }
     const workspaceFile = path.join(TELEGRAM_DATA_DIR, `workspace-${telegramUserId}.json`);
@@ -3877,6 +4083,7 @@ async function startServer(): Promise<void> {
     const ollamaConfigFile = path.join(TELEGRAM_DATA_DIR, `ollama-config-${telegramUserId}.json`);
     const userProfileFile = path.join(TELEGRAM_DATA_DIR, `user-profile-${telegramUserId}.json`);
     const sceneStateFile = path.join(TELEGRAM_DATA_DIR, `scene-state-${telegramUserId}.json`);
+    const adultPresetsFile = path.join(TELEGRAM_DATA_DIR, `adult-chat-presets-${telegramUserId}.json`);
     const allowedIds = getAllowedTelegramUserIds();
     const copyIfSingleUser = (target: string, source: string) => {
       if (
@@ -3893,12 +4100,14 @@ async function startServer(): Promise<void> {
     copyIfSingleUser(ollamaConfigFile, OLLAMA_CONFIG_FILE);
     copyIfSingleUser(userProfileFile, USER_PROFILE_FILE);
     copyIfSingleUser(sceneStateFile, SCENE_STATE_FILE);
+    copyIfSingleUser(adultPresetsFile, ADULT_CHAT_PRESETS_FILE);
     return {
       workspaceFile,
       settingsFile,
       ollamaConfigFile,
       userProfileFile,
       sceneStateFile,
+      adultPresetsFile,
     };
   };
 
@@ -5437,6 +5646,221 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
       lower.endsWith('.webm') ? 'video/webm' : lower.endsWith('.mov') ? 'video/quicktime' : 'video/mp4'
     );
     res.sendFile(full);
+  });
+
+  // ─── Creador de presets · Comportamiento adulto ───────────────────────────
+  app.get('/api/presets/adult', (_req: Request, res: Response) => {
+    const library = readAdultChatPresetLibrary(
+      res.locals.telegramUserId as number | undefined
+    );
+    res.json({ ok: true, activeId: library.activeId, presets: library.presets });
+  });
+
+  app.post('/api/presets/adult/generate', async (req: Request, res: Response) => {
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const { preset, warnings } = buildAdultPreset(body);
+      if (body.enrich === true) {
+        try {
+          const baseUrl = String(
+            body.customBaseUrl ||
+              process.env.CUSTOM_CHAT_BASE_URL ||
+              'http://127.0.0.1:11434'
+          )
+            .trim()
+            .replace(/\/+$/, '');
+          const model = String(
+            body.model || process.env.CUSTOM_CHAT_MODEL || 'llama3.2:3b'
+          ).trim();
+          const meta = preset.data.adult_creator;
+          const enrichResp = await fetch(
+            baseUrl.endsWith('/api/generate') ? baseUrl : `${baseUrl}/api/generate`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                model,
+                stream: false,
+                prompt:
+                  'Escribí en inglés un párrafo breve (máximo 70 palabras) con instrucciones adicionales de estilo narrativo para un preset de roleplay adulto entre adultos consentidores. ' +
+                  `Objetivo: ${meta?.objective || 'explicito'}, tono: ${meta?.tone || 'pasional'}, intensidad: ${meta?.intensity || 3}/4. ` +
+                  'Devolvé solo el párrafo, sin títulos ni comillas.',
+              }),
+              signal: AbortSignal.timeout(4000),
+            }
+          );
+          if (enrichResp.ok) {
+            const data = (await enrichResp.json()) as { response?: string };
+            const extra = (data.response || '').trim();
+            if (extra) {
+              const main = preset.data.prompts.find((p) => p.identifier === 'main');
+              if (main) {
+                main.content += `\nAdditional style guidance (local LLM): ${extra.slice(0, 600)}`;
+              }
+            } else {
+              warnings.push('Ollama respondió vacío; se usó el preset determinístico.');
+            }
+          } else {
+            warnings.push(
+              `Ollama no disponible (HTTP ${enrichResp.status}); se usó el preset determinístico.`
+            );
+          }
+        } catch {
+          warnings.push('Ollama no disponible; se usó el preset determinístico.');
+        }
+      }
+      res.json({ ok: true, preset, warnings });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'No se pudo generar el preset.',
+      });
+    }
+  });
+
+  app.post('/api/presets/adult/import', (req: Request, res: Response) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const raw = body.preset !== undefined ? body.preset : body;
+    const normalized = normalizeImportedAdultPreset(raw);
+    if (!normalized.ok || !normalized.preset) {
+      res.status(400).json({
+        ok: false,
+        error: normalized.error || 'Preset JSON inválido.',
+        warnings: normalized.warnings,
+      });
+      return;
+    }
+    const patch = adultPresetToChatConfigPatch(normalized.preset);
+    if (body.save === true) {
+      const telegramUserId = res.locals.telegramUserId as number | undefined;
+      const library = readAdultChatPresetLibrary(telegramUserId);
+      const now = Date.now();
+      const stored: StoredAdultChatPreset = {
+        id: `adult-${crypto.randomUUID()}`,
+        name: normalized.preset.name,
+        createdAt: now,
+        updatedAt: now,
+        source: 'imported',
+        preset: normalized.preset,
+      };
+      library.presets.unshift(stored);
+      if (body.activate === true) library.activeId = stored.id;
+      writeAdultChatPresetLibrary(library, telegramUserId);
+      res.json({
+        ok: true,
+        preset: normalized.preset,
+        warnings: normalized.warnings,
+        chatConfigPatch: patch,
+        saved: stored,
+      });
+      return;
+    }
+    res.json({
+      ok: true,
+      preset: normalized.preset,
+      warnings: normalized.warnings,
+      chatConfigPatch: patch,
+    });
+  });
+
+  app.post('/api/presets/adult', (req: Request, res: Response) => {
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const raw = body.preset !== undefined ? body.preset : body;
+      const normalized = normalizeImportedAdultPreset(raw);
+      if (!normalized.ok || !normalized.preset) {
+        res.status(400).json({
+          ok: false,
+          error: normalized.error || 'Preset JSON inválido.',
+          warnings: normalized.warnings,
+        });
+        return;
+      }
+      if (typeof body.name === 'string' && body.name.trim()) {
+        normalized.preset.name = body.name.trim().slice(0, 120);
+      }
+      const telegramUserId = res.locals.telegramUserId as number | undefined;
+      const library = readAdultChatPresetLibrary(telegramUserId);
+      const now = Date.now();
+      const requestedId =
+        typeof body.id === 'string' && body.id.trim() ? body.id.trim() : '';
+      const existing = requestedId
+        ? library.presets.find((p) => p.id === requestedId)
+        : undefined;
+      let stored: StoredAdultChatPreset;
+      if (existing) {
+        existing.name = normalized.preset.name;
+        existing.updatedAt = now;
+        existing.preset = normalized.preset;
+        stored = existing;
+      } else {
+        stored = {
+          id: requestedId || `adult-${crypto.randomUUID()}`,
+          name: normalized.preset.name,
+          createdAt: now,
+          updatedAt: now,
+          source:
+            body.source === 'imported'
+              ? 'imported'
+              : body.source === 'manual'
+                ? 'manual'
+                : 'generated',
+          preset: normalized.preset,
+        };
+        library.presets.unshift(stored);
+      }
+      if (body.activate === true) library.activeId = stored.id;
+      writeAdultChatPresetLibrary(library, telegramUserId);
+      res.json({
+        ok: true,
+        preset: stored.preset,
+        saved: stored,
+        activeId: library.activeId,
+        presets: library.presets,
+        warnings: normalized.warnings,
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'No se pudo guardar el preset.',
+      });
+    }
+  });
+
+  app.post('/api/presets/adult/:id/activate', (req: Request, res: Response) => {
+    const telegramUserId = res.locals.telegramUserId as number | undefined;
+    const library = readAdultChatPresetLibrary(telegramUserId);
+    const id = req.params.id;
+    if (!library.presets.some((p) => p.id === id)) {
+      res.status(404).json({ ok: false, error: 'Preset no encontrado.' });
+      return;
+    }
+    library.activeId = id;
+    writeAdultChatPresetLibrary(library, telegramUserId);
+    res.json({ ok: true, activeId: id, presets: library.presets });
+  });
+
+  app.post('/api/presets/adult/deactivate', (_req: Request, res: Response) => {
+    const telegramUserId = res.locals.telegramUserId as number | undefined;
+    const library = readAdultChatPresetLibrary(telegramUserId);
+    library.activeId = null;
+    writeAdultChatPresetLibrary(library, telegramUserId);
+    res.json({ ok: true, activeId: null, presets: library.presets });
+  });
+
+  app.delete('/api/presets/adult/:id', (req: Request, res: Response) => {
+    const telegramUserId = res.locals.telegramUserId as number | undefined;
+    const library = readAdultChatPresetLibrary(telegramUserId);
+    const id = req.params.id;
+    const before = library.presets.length;
+    library.presets = library.presets.filter((p) => p.id !== id);
+    if (library.presets.length === before) {
+      res.status(404).json({ ok: false, error: 'Preset no encontrado.' });
+      return;
+    }
+    if (library.activeId === id) library.activeId = null;
+    writeAdultChatPresetLibrary(library, telegramUserId);
+    res.json({ ok: true, activeId: library.activeId, presets: library.presets });
   });
 
   // GET /api/adult-presets — catálogo de presets +18 integrados.
@@ -8516,7 +8940,11 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
       !safeIsOpenRouterUrl(baseStr) &&
       /1b|1\.5b|2b|3b|tiny|mini|llama3\.2/i.test(body.model || '');
 
-    const systemInstruction = buildSystemInstruction(body, isSmallLocalLlm);
+    const adultChatPreset = resolveChatAdultPresetFromBody(
+      body,
+      res.locals.telegramUserId as number | undefined
+    );
+    const systemInstruction = buildSystemInstruction(body, isSmallLocalLlm, adultChatPreset);
     const postHistoryNote = buildPostHistoryNote(body, isSmallLocalLlm);
     const continueMode = Boolean(body.continueMode);
 
@@ -8527,7 +8955,9 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
       messages,
       continueMode,
       postHistoryNote,
-      resolveReqOrigin(req)
+      resolveReqOrigin(req),
+      adultChatPreset,
+      res.locals.telegramUserId as number | undefined
     );
   });
 
@@ -8553,7 +8983,11 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
         )
       : [];
 
-    const systemInstruction = buildSystemInstruction(body, false);
+    const adultChatPreset = resolveChatAdultPresetFromBody(
+      body,
+      res.locals.telegramUserId as number | undefined
+    );
+    const systemInstruction = buildSystemInstruction(body, false, adultChatPreset);
     const postHistoryNote = buildPostHistoryNote(body, false);
     const continueMode = Boolean(body.continueMode);
 
@@ -8564,7 +8998,9 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
       messages,
       continueMode,
       postHistoryNote,
-      resolveReqOrigin(req)
+      resolveReqOrigin(req),
+      adultChatPreset,
+      res.locals.telegramUserId as number | undefined
     );
   });
 

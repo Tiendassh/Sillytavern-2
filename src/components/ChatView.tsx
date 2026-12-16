@@ -2203,9 +2203,23 @@ export function ChatView({
                   type="button"
                   onClick={() => {
                     setMenuOpen(false);
+                    if (typeof window !== 'undefined') {
+                      window.location.hash = '#adult-preset-creator';
+                    }
                     onOpenChatSettings();
                   }}
                   className="w-full min-h-[44px] flex items-center gap-2.5 px-3 py-2 text-xs font-medium rounded-2xl hover:bg-pink-50 text-[#ecd8dd] cursor-pointer"
+                >
+                  <Wand2 className="w-4 h-4 text-[#f43f5e]" />
+                  <span>Creador de presets adulto</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onOpenChatSettings();
+                  }}
+                  className="w-full min-h-[44px] flex items-center gap-2.5 px-3 py-2 rounded-2xl hover:bg-pink-50 text-xs font-medium text-[#ecd8dd] cursor-pointer"
                 >
                   <Sliders className="w-4 h-4 text-[#9d848b]" />
                   <span>Motores y Backup</span>

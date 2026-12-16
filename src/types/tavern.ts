@@ -282,6 +282,7 @@ export interface ChatModelConfig {
   openrouterPreset?: string;
   contextDepth: number;
   temperature: number;
+  top_p?: number;
   maxTokens: number;
   globalSystemPrompt: string;
   postHistoryNote?: string;
@@ -304,6 +305,16 @@ export interface ChatModelConfig {
   nsfwPhiCustomText?: string;
   /** Incluir nota de control en PHI de niveles 3/4 (default true). */
   nsfwPhiControlNote?: boolean;
+  /** Sampler extendido (Creador de presets). */
+  min_p?: number;
+  top_k?: number;
+  repeat_penalty?: number;
+  frequency_penalty?: number;
+  presence_penalty?: number;
+  /** Preset adulto activo del Creador de presets (persistido en el servidor). */
+  adultCreatorEnabled?: boolean;
+  adultCreatorPresetId?: string;
+  adultCreatorPresetName?: string;
 }
 
 export interface WavVoiceAsset {

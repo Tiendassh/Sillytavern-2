@@ -1009,6 +1009,9 @@ export default function App() {
       .filter((s) => s.length > 0);
 
     let accumulated = '';
+    const adultCreatorActive =
+      effectiveChat.adultCreatorEnabled === true &&
+      Boolean(effectiveChat.adultCreatorPresetId);
 
     try {
       const response = await apiFetch('/api/chat', {
@@ -1026,14 +1029,34 @@ export default function App() {
           nsfwPhiAutoSampler: effectiveChat.nsfwPhiAutoSampler === true,
           nsfwPhiCustomText: effectiveChat.nsfwPhiCustomText || undefined,
           nsfwPhiControlNote: effectiveChat.nsfwPhiControlNote !== false,
+          adultCreatorEnabled: effectiveChat.adultCreatorEnabled === true,
+          adultChatPresetId: effectiveChat.adultCreatorPresetId,
           openrouterPreset: effectiveChat.openrouterPreset,
-          temperature: modelParams?.temperature ?? effectiveChat.temperature,
-          maxTokens: modelParams?.max_tokens ?? effectiveChat.maxTokens,
-          top_p: modelParams?.top_p,
-          top_k: modelParams?.top_k,
-          min_p: modelParams?.min_p,
-          repeat_penalty: modelParams?.repeat_penalty,
+          temperature: adultCreatorActive
+            ? effectiveChat.temperature
+            : (modelParams?.temperature ?? effectiveChat.temperature),
+          maxTokens: adultCreatorActive
+            ? effectiveChat.maxTokens
+            : (modelParams?.max_tokens ?? effectiveChat.maxTokens),
+          top_p: adultCreatorActive
+            ? effectiveChat.top_p
+            : (modelParams?.top_p ?? effectiveChat.top_p),
+          top_k: adultCreatorActive
+            ? effectiveChat.top_k
+            : (modelParams?.top_k ?? effectiveChat.top_k),
+          min_p: adultCreatorActive
+            ? effectiveChat.min_p
+            : (modelParams?.min_p ?? effectiveChat.min_p),
+          repeat_penalty: adultCreatorActive
+            ? effectiveChat.repeat_penalty
+            : (modelParams?.repeat_penalty ?? effectiveChat.repeat_penalty),
           repeat_last_n: modelParams?.repeat_last_n,
+          frequency_penalty: adultCreatorActive
+            ? effectiveChat.frequency_penalty
+            : undefined,
+          presence_penalty: adultCreatorActive
+            ? effectiveChat.presence_penalty
+            : undefined,
           num_ctx: modelParams?.num_ctx,
           seed: modelParams?.seed,
           stop: resolvedStops.length > 0 ? resolvedStops : undefined,

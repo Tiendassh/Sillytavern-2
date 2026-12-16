@@ -48,6 +48,7 @@ import {
   presetConfigPatch,
 } from '../data/sdPresets';
 import { AdultPresetPicker } from './AdultPresetPicker';
+import { AdultPresetCreator } from './AdultPresetCreator';
 import {
   NSFW_PHI_PRESETS,
   NSFW_PHI_SAMPLER_TABLE,
@@ -114,6 +115,19 @@ export function SettingsView({
   mediaStatus = null,
   onRefreshMediaStatus,
 }: SettingsViewProps) {
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (window.location.hash === '#adult-preset-creator') {
+      const timer = setTimeout(() => {
+        document
+          .getElementById('adult-preset-creator')
+          ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 150);
+      return () => clearTimeout(timer);
+    }
+    return undefined;
+  }, []);
+
   // Flag único del backend: si es false, las acciones de medios no se muestran
   // (se reactivan solas cuando /api/media/status vuelve a decir available=true).
   const mediaAvailable = mediaStatus?.available === true;
@@ -1858,6 +1872,12 @@ export function SettingsView({
             </p>
           )}
         </section>
+
+        {/* Creador de presets · Comportamiento adulto */}
+        <AdultPresetCreator
+          chatConfig={chatConfig}
+          onChangeChatConfig={onChangeChatConfig}
+        />
 
         {/* Estado de medios local / Colab */}
         <section className="rounded-xl border border-slate-800 bg-[#131922] p-4 sm:p-6 space-y-4">
