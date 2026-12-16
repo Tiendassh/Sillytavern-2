@@ -49,6 +49,13 @@ import {
 } from '../data/sdPresets';
 import { AdultPresetPicker } from './AdultPresetPicker';
 import {
+  NSFW_PHI_PRESETS,
+  NSFW_PHI_SAMPLER_TABLE,
+  buildNsfwPhiText,
+  getNsfwPhiPreset,
+  normalizeNsfwPhiLevel,
+} from '../data/nsfwPhiPresets';
+import {
   DEFAULT_OPENROUTER_MODEL,
   isOpenRouterEndpoint,
   normalizeChatBaseUrl,
@@ -1644,6 +1651,148 @@ export function SettingsView({
                 imagen y video. Respeta los system prompts del personaje y del usuario.
               </span>
             </label>
+            <div className="mt-4 rounded-lg border border-[#7f1d1d]/70 bg-[#130c0f] p-3 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[#f7e9ec]">
+                  Nivel NSFW en PHI (post-history instructions)
+                </span>
+                <span className="text-[10px] text-[#b99aa1]">
+                  Global · se inyecta al final del historial
+                </span>
+              </div>
+              <select
+                value={normalizeNsfwPhiLevel(chatConfig.nsfwPhiLevel)}
+                onChange={(e) => {
+                  const level = normalizeNsfwPhiLevel(Number(e.target.value));
+                  onChangeChatConfig({
+                    nsfwPhiLevel: level,
+                    nsfwPhiCustomText: undefined,
+                    ...(level > 0 ? { adultMode: true } : {}),
+                  });
+                }}
+                className="w-full min-h-[44px] rounded-lg bg-[#090607] border border-[#3b1a22] px-3 py-2 text-sm text-[#f7e9ec] focus:outline-none focus:border-[#e11d48]"
+              >
+                <option value={0}>0 · Desactivado (sin PHI NSFW)</option>
+                {NSFW_PHI_PRESETS.map((preset) => (
+                  <option key={preset.id} value={preset.level}>
+                    {preset.level} · {preset.name}
+                  </option>
+                ))}
+              </select>
+              {(() => {
+                const level = normalizeNsfwPhiLevel(chatConfig.nsfwPhiLevel);
+                if (level === 0) {
+                  return (
+                    <p className="text-[11px] text-[#b99aa1]">
+                      La PHI NSFW no se inyecta. Si elegís un nivel 1-4 se activa
+                      automáticamente el Modo adulto +18.
+                    </p>
+                  );
+                }
+                const preset = getNsfwPhiPreset(level);
+                if (!preset) return null;
+                const includeControlNote = chatConfig.nsfwPhiControlNote !== false;
+                const effectiveText = buildNsfwPhiText(level, {
+                  customText: chatConfig.nsfwPhiCustomText,
+                  includeControlNote,
+                });
+                return (
+                  <div className="space-y-3">
+                    <p className="text-[11px] leading-relaxed text-[#e9cfd5]">
+                      {preset.description}
+                    </p>
+                    <label className="flex items-start gap-2 text-[11px] text-[#e9cfd5] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={chatConfig.nsfwPhiAutoSampler === true}
+                        onChange={(e) =>
+                          onChangeChatConfig({ nsfwPhiAutoSampler: e.target.checked })
+                        }
+                        className="accent-rose-600 w-4 h-4 mt-0.5"
+                      />
+                      <span>
+                        Aplicar sampler recomendado del nivel {level}: temperature{' '}
+                        {preset.recommendedSampler.temperature}, top_p{' '}
+                        {preset.recommendedSampler.topP}, maxTokens{' '}
+                        {preset.recommendedSampler.maxTokens}, repeat_penalty{' '}
+                        {preset.recommendedSampler.repeatPenalty}. Si está apagado se
+                        respetan tus valores manuales.
+                      </span>
+                    </label>
+                    {preset.controlNote && (
+                      <label className="flex items-start gap-2 text-[11px] text-[#e9cfd5] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={includeControlNote}
+                          onChange={(e) =>
+                            onChangeChatConfig({ nsfwPhiControlNote: e.target.checked })
+                          }
+                          className="accent-rose-600 w-4 h-4 mt-0.5"
+                        />
+                        <span>
+                          Incluir nota de control (recomendado): “{preset.controlNote}”
+                        </span>
+                      </label>
+                    )}
+                    <div>
+                      <label className="block text-[11px] font-medium text-[#e9cfd5] mb-1">
+                        Plantilla editable del nivel {level}
+                      </label>
+                      <textarea
+                        rows={5}
+                        value={chatConfig.nsfwPhiCustomText ?? preset.phiText}
+                        onChange={(e) =>
+                          onChangeChatConfig({ nsfwPhiCustomText: e.target.value })
+                        }
+                        className="w-full rounded-lg bg-[#090607] border border-[#3b1a22] px-3 py-2 text-xs font-mono-tabular text-[#f7e9ec] focus:outline-none focus:border-[#e11d48]"
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[10px] text-[#b99aa1] break-words">
+                        Se envía: {effectiveText.replace(/\n+/g, ' ').slice(0, 180)}
+                        {effectiveText.length > 180 ? '…' : ''}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => onChangeChatConfig({ nsfwPhiCustomText: undefined })}
+                        className="px-2.5 py-1.5 text-[11px] font-medium rounded-md border border-[#3b1a22] text-[#fda4af] hover:bg-[#1a0d12] cursor-pointer"
+                      >
+                        Restaurar plantilla
+                      </button>
+                    </div>
+                    <details className="text-[11px] text-[#b99aa1]">
+                      <summary className="cursor-pointer text-[#fda4af]">
+                        Tabla de sampler recomendado por nivel
+                      </summary>
+                      <div className="mt-2 overflow-x-auto rounded-lg border border-[#3b1a22]">
+                        <table className="w-full text-[10px]">
+                          <thead className="bg-[#1a0d12] text-[#fda4af]">
+                            <tr>
+                              <th className="text-left px-2 py-1">Nivel</th>
+                              <th className="text-left px-2 py-1">Temp</th>
+                              <th className="text-left px-2 py-1">Top-P</th>
+                              <th className="text-left px-2 py-1">Max Tokens</th>
+                              <th className="text-left px-2 py-1">Rep Penalty</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {NSFW_PHI_SAMPLER_TABLE.map((row) => (
+                              <tr key={row.level} className="border-t border-[#2a141a]">
+                                <td className="px-2 py-1">{row.level} · {row.name}</td>
+                                <td className="px-2 py-1">{row.temperature}</td>
+                                <td className="px-2 py-1">{row.topP}</td>
+                                <td className="px-2 py-1">{row.maxTokens}</td>
+                                <td className="px-2 py-1">{row.repeatPenalty}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </details>
+                  </div>
+                );
+              })()}
+            </div>
             {promptProfiles === null && (
               <p className="mt-1.5 text-[11px] text-amber-300">
                 No pude leer los perfiles del servidor (¿falta data/prompt-profiles.json?).

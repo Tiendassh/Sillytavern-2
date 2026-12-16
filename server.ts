@@ -56,6 +56,11 @@ import {
   ADULT_PRESETS,
   coerceAdultPreset,
 } from './src/data/adultPresets.ts';
+import {
+  buildNsfwPhiText,
+  getNsfwPhiSamplerForLevel,
+  normalizeNsfwPhiLevel,
+} from './src/data/nsfwPhiPresets.ts';
 
 /**
  * Resuelve el preset +18 desde el body (por id u objeto adultPreset) o, como
@@ -2455,11 +2460,17 @@ interface IncomingCharacter {
   authorNote?: string;
   systemPrompt?: string;
   adultPresetId?: string;
+  nsfwPhiLevel?: number;
+  postHistoryInstructions?: string;
+  postHistoryInstructionsEnabled?: boolean;
+  nsfwPhiControlNote?: boolean;
 }
 
 interface IncomingLoreEntry {
   name?: string;
   keys?: string[];
+  triggers?: string[];
+  depth?: number;
   content?: string;
   enabled?: boolean;
 }
@@ -2469,6 +2480,10 @@ interface ChatRequestBody {
   adultMode?: boolean;
   adultPresetId?: string;
   adultPreset?: unknown;
+  nsfwPhiLevel?: number;
+  nsfwPhiAutoSampler?: boolean;
+  nsfwPhiCustomText?: string;
+  nsfwPhiControlNote?: boolean;
   model?: string;
   customBaseUrl?: string;
   openrouterPreset?: string;
@@ -2504,6 +2519,49 @@ function resolveBodyUserProfile(body: ChatRequestBody): UserProfile {
     migrated.nombre = body.userPersona.name.trim();
   }
   return migrated;
+}
+
+interface ResolvedNsfwPhi {
+  level: 0 | 1 | 2 | 3 | 4;
+  source: 'character' | 'global' | 'none';
+  text: string;
+  autoSampler: boolean;
+}
+
+function resolveNsfwPhi(body: ChatRequestBody): ResolvedNsfwPhi {
+  const globalLevel = normalizeNsfwPhiLevel(body.nsfwPhiLevel);
+  const charLevel = normalizeNsfwPhiLevel(body.character?.nsfwPhiLevel);
+  const useCharLevel = charLevel > 0;
+  const effectiveLevel = useCharLevel ? charLevel : globalLevel;
+  const autoSampler = body.nsfwPhiAutoSampler === true;
+  const charName = (body.character?.name || 'Personaje').trim();
+  const profile = resolveBodyUserProfile(body);
+  const userName = getCharacterAddressName(profile, body.userPersona?.name);
+  const charText = body.character?.postHistoryInstructions?.trim() || '';
+
+  if (body.character?.postHistoryInstructionsEnabled === true && charText) {
+    return {
+      level: effectiveLevel,
+      source: 'character',
+      text: applyMacros(charText, charName, userName),
+      autoSampler,
+    };
+  }
+  if (effectiveLevel === 0) {
+    return { level: 0, source: 'none', text: '', autoSampler };
+  }
+  const controlNote = body.character?.nsfwPhiControlNote ?? body.nsfwPhiControlNote ?? true;
+  const customText = useCharLevel ? undefined : body.nsfwPhiCustomText;
+  const text = buildNsfwPhiText(effectiveLevel, {
+    customText,
+    includeControlNote: controlNote,
+  });
+  return {
+    level: effectiveLevel,
+    source: useCharLevel ? 'character' : 'global',
+    text: applyMacros(text, charName, userName),
+    autoSampler,
+  };
 }
 
 function buildPostHistoryNote(
@@ -2550,7 +2608,9 @@ function buildSystemInstruction(
     adultPreset: body.adultPreset,
     character: body.character,
   });
-  const adultMode = body.adultMode === true || Boolean(adultPreset);
+  const resolvedNsfwPhi = resolveNsfwPhi(body);
+  const adultMode =
+    body.adultMode === true || Boolean(adultPreset) || resolvedNsfwPhi.level >= 1;
   const adultPresetDirective = adultPreset?.chatDirective
     ? `[PRESET +18 ACTIVO — ${adultPreset.name}] ${adultPreset.chatDirective}`
     : '';
@@ -2688,7 +2748,13 @@ function buildSystemInstruction(
     .join('\n');
 
   const enabledEntries = (body.worldInfo || []).filter(
-    (entry) => entry.enabled && entry.content?.trim()
+    (entry) =>
+      entry.enabled &&
+      entry.content?.trim() &&
+      !(
+        Array.isArray(entry.triggers) &&
+        entry.triggers.some((t) => typeof t === 'string' && t.trim().length > 0)
+      )
   );
 
   // Match keyword-triggered entries AND always include up to 2 foundational world entries if none matched
@@ -2860,6 +2926,39 @@ async function handleCustomChat(
     })),
   ];
 
+  const loreCharName = (body.character?.name || 'Personaje').trim();
+  const loreProfile = resolveBodyUserProfile(body);
+  const loreUserName = getCharacterAddressName(loreProfile, body.userPersona?.name);
+  const recentLoreText = messages
+    .slice(-8)
+    .map((m) => m.content.toLowerCase())
+    .join('\n');
+  const conditionalLore = (body.worldInfo || []).filter((entry) => {
+    if (!entry.enabled || !entry.content?.trim()) return false;
+    const triggers = (Array.isArray(entry.triggers) ? entry.triggers : [])
+      .map((t) => t.trim().toLowerCase())
+      .filter(Boolean);
+    if (triggers.length === 0) return false;
+    return triggers.some((trigger) => recentLoreText.includes(trigger));
+  });
+  const depthZeroLoreBlocks: string[] = [];
+  for (const entry of conditionalLore) {
+    const content = applyMacros((entry.content || '').trim(), loreCharName, loreUserName);
+    if (!content) continue;
+    const block = `[Lorebook condicional — ${entry.name || 'Dato'}]
+${content}`;
+    const depth =
+      typeof entry.depth === 'number' && Number.isFinite(entry.depth)
+        ? Math.max(0, Math.round(entry.depth))
+        : 0;
+    if (depth <= 0) {
+      depthZeroLoreBlocks.push(block);
+    } else {
+      const insertAt = Math.max(1, openAiMessages.length - depth);
+      openAiMessages.splice(insertAt, 0, { role: 'system', content: block });
+    }
+  }
+
   if (postHistoryNote) {
     openAiMessages.push({
       role: 'system',
@@ -2872,6 +2971,34 @@ async function handleCustomChat(
       role: 'user',
       content: '(Continúa la escena de manera natural en personaje sin repetir líneas anteriores.)',
     });
+  }
+
+  const resolvedNsfwPhi = resolveNsfwPhi(body);
+  if (depthZeroLoreBlocks.length > 0) {
+    openAiMessages.push({
+      role: 'system',
+      content: depthZeroLoreBlocks.join('\n\n'),
+    });
+  }
+  if (resolvedNsfwPhi.text) {
+    openAiMessages.push({
+      role: 'system',
+      content: resolvedNsfwPhi.text,
+    });
+  }
+
+  if (process.env.DEBUG_NSFW_PHI === '1') {
+    console.log(
+      '[NSFW-PHI]',
+      JSON.stringify({
+        level: resolvedNsfwPhi.level,
+        source: resolvedNsfwPhi.source,
+        autoSampler: resolvedNsfwPhi.autoSampler,
+        conditionalLore: conditionalLore.length,
+        lastRole: openAiMessages[openAiMessages.length - 1]?.role,
+        phiPreview: resolvedNsfwPhi.text.slice(0, 100),
+      })
+    );
   }
 
   const headers: Record<string, string> = buildTunnelHeaders({
@@ -2895,9 +3022,9 @@ async function handleCustomChat(
     return isInt ? Math.round(clamped) : clamped;
   };
 
-  const temperature = clampNum(body.temperature, 0, 2, 0.75);
-  const maxTokens = clampNum(body.maxTokens, 32, 4096, 220, true);
-  const topP = clampNum(body.top_p, 0, 1, 0.9);
+  let temperature = clampNum(body.temperature, 0, 2, 0.75);
+  let maxTokens = clampNum(body.maxTokens, 32, 4096, 220, true);
+  let topP = clampNum(body.top_p, 0, 1, 0.9);
   const topK = clampNum(body.top_k, 0, 200, 40, true);
   const minP = clampNum(body.min_p, 0, 1, 0.05);
   const repeatPenalty = clampNum(body.repeat_penalty, 0.8, 2.0, 1.15);
@@ -2915,12 +3042,23 @@ async function handleCustomChat(
     isNativeOllamaChat &&
     /1b|1\.5b|2b|3b|tiny|mini|llama3\.2/i.test(modelName);
   const effectiveNumCtx = isSmallLocalModel ? Math.min(numCtx, 2048) : numCtx;
-  const effectiveMaxTokens = isSmallLocalModel
+  let effectiveMaxTokens = isSmallLocalModel
     ? Math.min(Math.max(maxTokens, 160), 320)
     : maxTokens;
-  const effectiveRepeatPenalty = isSmallLocalModel
+  let effectiveRepeatPenalty = isSmallLocalModel
     ? Math.max(repeatPenalty, 1.15)
     : repeatPenalty;
+  const nsfwSampler =
+    resolvedNsfwPhi.autoSampler && resolvedNsfwPhi.level >= 1
+      ? getNsfwPhiSamplerForLevel(resolvedNsfwPhi.level)
+      : null;
+  if (nsfwSampler) {
+    temperature = nsfwSampler.temperature;
+    topP = nsfwSampler.topP;
+    maxTokens = nsfwSampler.maxTokens;
+    effectiveMaxTokens = nsfwSampler.maxTokens;
+    effectiveRepeatPenalty = nsfwSampler.repeatPenalty;
+  }
 
   const buildRequestPayload = (includePreset: boolean) =>
     isNativeOllamaChat
@@ -2978,6 +3116,13 @@ async function handleCustomChat(
     void primaryErrMsg;
     return false;
   };
+
+  res.setHeader('X-NSFW-PHI-Level', String(resolvedNsfwPhi.level));
+  res.setHeader('X-NSFW-PHI-Source', resolvedNsfwPhi.source);
+  res.setHeader(
+    'X-NSFW-Sampler-Applied',
+    nsfwSampler ? `${temperature}/${topP}/${effectiveMaxTokens}/${effectiveRepeatPenalty}` : 'off'
+  );
 
   try {
     let upstream = await fetch(targetUrl, {
@@ -5868,6 +6013,9 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
       exampleDialogs: mesExample,
       authorNote: postHistory || creatorNotes,
       systemPrompt: cardStr(data.system_prompt) || cardStr(data.systemPrompt),
+      postHistoryInstructions: postHistory || undefined,
+      postHistoryInstructionsEnabled: false,
+      nsfwPhiLevel: 0,
       worldId,
       voiceWavFile: '',
       voiceId: process.env.DEFAULT_VOICE?.trim() || 'camila-ar',
@@ -6014,7 +6162,10 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
           first_mes: char.firstMessage || '',
           mes_example: char.exampleDialogs ?? char.exampleDialogue ?? '',
           creator_notes: char.tagline || '',
-          post_history_instructions: char.authorNote || '',
+          post_history_instructions:
+            char.postHistoryInstructionsEnabled && char.postHistoryInstructions
+              ? char.postHistoryInstructions
+              : char.authorNote || '',
           system_prompt: char.systemPrompt || '',
           avatar: 'none',
           tags: [],

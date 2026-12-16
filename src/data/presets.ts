@@ -143,6 +143,9 @@ export const DEFAULT_CHAT_CONFIG: ChatModelConfig = {
   mediaProvider: 'local',
   promptProfile: '',
   adultMode: false,
+  nsfwPhiLevel: 0,
+  nsfwPhiAutoSampler: false,
+  nsfwPhiControlNote: true,
 };
 
 export const DEFAULT_IMAGE_GEN_CONFIG: ImageGenConfig = {

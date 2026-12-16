@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { BookOpen, Cpu, Globe, Plus, Trash2 } from 'lucide-react';
+import { BookOpen, Cpu, Flame, Globe, Plus, Trash2 } from 'lucide-react';
 import type {
   CharacterCard,
   LorebookEntry,
@@ -7,6 +7,10 @@ import type {
   WorldInfo,
 } from '../types/tavern';
 import { DEFAULT_MOTOR_PRESET_COLLECTION } from '../data/presets';
+import {
+  NSFW_CONDITIONAL_LOREBOOK_TEMPLATE,
+  buildNsfwPhiText,
+} from '../data/nsfwPhiPresets';
 
 interface LorebookViewProps {
   worlds: WorldInfo[];
@@ -29,6 +33,8 @@ export function LorebookView({
 
   const [newTitle, setNewTitle] = useState('');
   const [newKeys, setNewKeys] = useState('');
+  const [newTriggers, setNewTriggers] = useState('');
+  const [newDepth, setNewDepth] = useState('0');
   const [newContent, setNewContent] = useState('');
 
   const activeWorld =
@@ -74,10 +80,17 @@ export function LorebookView({
       .filter(Boolean);
     if (!name || !content) return;
 
+    const triggers = newTriggers
+      .split(',')
+      .map((t) => t.trim())
+      .filter(Boolean);
+    const parsedDepth = Math.max(0, Math.round(Number(newDepth) || 0));
     const entry: LorebookEntry = {
       id: `lore-${Date.now().toString(36)}`,
       name,
-      keys: keys.length > 0 ? keys : [name.toLowerCase()],
+      keys: keys.length > 0 ? keys : triggers.length > 0 ? triggers : [name.toLowerCase()],
+      ...(triggers.length > 0 ? { triggers } : {}),
+      depth: parsedDepth,
       content,
       enabled: true,
     };
@@ -87,7 +100,25 @@ export function LorebookView({
     });
     setNewTitle('');
     setNewKeys('');
+    setNewTriggers('');
+    setNewDepth('0');
     setNewContent('');
+  };
+
+  const handleAddNsfwTemplate = () => {
+    if (!activeWorld) return;
+    const entry: LorebookEntry = {
+      id: `lore-nsfw-${Date.now().toString(36)}`,
+      name: NSFW_CONDITIONAL_LOREBOOK_TEMPLATE.name,
+      keys: [...NSFW_CONDITIONAL_LOREBOOK_TEMPLATE.triggers],
+      triggers: [...NSFW_CONDITIONAL_LOREBOOK_TEMPLATE.triggers],
+      depth: NSFW_CONDITIONAL_LOREBOOK_TEMPLATE.depth,
+      content: buildNsfwPhiText(3, { includeControlNote: true }),
+      enabled: true,
+    };
+    updateWorld(activeWorld.id, {
+      entries: [entry, ...activeWorld.entries],
+    });
   };
 
   const updateEntry = (entryId: string, patch: Partial<LorebookEntry>) => {
@@ -345,6 +376,38 @@ export function LorebookView({
                 </div>
               </div>
 
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                    Triggers condicionales (separados por coma, case-insensitive)
+                  </label>
+                  <input
+                    type="text"
+                    value={newTriggers}
+                    onChange={(e) => setNewTriggers(e.target.value)}
+                    placeholder="bed, kiss, touch, intimate, strip"
+                    className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-rose-400"
+                  />
+                  <p className="mt-1 text-[11px] text-slate-400">
+                    Si completás triggers, la entrada solo se inyecta cuando aparece alguna palabra
+                    en el último mensaje o en los últimos 8 mensajes.
+                  </p>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                    Depth (0 = al final / mini-PHI)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={20}
+                    value={newDepth}
+                    onChange={(e) => setNewDepth(e.target.value)}
+                    className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-rose-400"
+                  />
+                </div>
+              </div>
+
               <div>
                 <label className="block text-xs font-medium text-slate-300 mb-1.5">
                   Texto del recuerdo o regla (puedes usar {'{{char}}'} y {'{{user}}'})
@@ -358,7 +421,15 @@ export function LorebookView({
                 />
               </div>
 
-              <div className="flex justify-end">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={handleAddNsfwTemplate}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border border-rose-500/60 bg-rose-950/40 text-rose-200 hover:bg-rose-900/40 cursor-pointer"
+                >
+                  <Flame className="w-3.5 h-3.5" />
+                  <span>Lorebook NSFW condicional (Nivel 3)</span>
+                </button>
                 <button
                   type="button"
                   onClick={handleAddEntry}
@@ -395,6 +466,9 @@ export function LorebookView({
                         />
                         <p className="text-xs text-slate-400 mt-0.5 font-mono-tabular">
                           Claves: {entry.keys.join(' · ')}
+                          {entry.triggers && entry.triggers.length > 0
+                            ? ` · Triggers: ${entry.triggers.join(' · ')} · Depth: ${entry.depth ?? 0}`
+                            : ''}
                         </p>
                       </div>
 
@@ -420,6 +494,49 @@ export function LorebookView({
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div className="sm:col-span-2">
+                        <label className="block text-[11px] text-slate-400 mb-1">
+                          Triggers condicionales (coma; vacío = usar claves legacy)
+                        </label>
+                        <input
+                          type="text"
+                          value={(entry.triggers && entry.triggers.length > 0
+                            ? entry.triggers
+                            : []
+                          ).join(', ')}
+                          onChange={(e) => {
+                            const parsed = e.target.value
+                              .split(',')
+                              .map((t) => t.trim())
+                              .filter(Boolean);
+                            updateEntry(entry.id, {
+                              triggers: parsed.length > 0 ? parsed : undefined,
+                            });
+                          }}
+                          placeholder={entry.keys.join(', ')}
+                          className="w-full rounded-lg bg-[#0d1117] border border-slate-800 px-3 py-2 text-xs text-slate-300 focus:outline-none focus:border-rose-400"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-400 mb-1">
+                          Depth (0 = mini-PHI al final)
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={20}
+                          value={entry.depth ?? 0}
+                          onChange={(e) =>
+                            updateEntry(entry.id, {
+                              depth: Math.max(0, Math.round(Number(e.target.value) || 0)),
+                            })
+                          }
+                          className="w-full rounded-lg bg-[#0d1117] border border-slate-800 px-3 py-2 text-xs text-slate-300 focus:outline-none focus:border-rose-400"
+                        />
                       </div>
                     </div>
 

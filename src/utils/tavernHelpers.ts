@@ -330,6 +330,24 @@ export function normalizeCharacterCard(
         : undefined,
     negativePrompt:
       typeof data.negativePrompt === 'string' ? data.negativePrompt : undefined,
+    nsfwPhiLevel:
+      typeof data.nsfwPhiLevel === 'number' && Number.isFinite(data.nsfwPhiLevel)
+        ? Math.min(4, Math.max(0, Math.round(data.nsfwPhiLevel)))
+        : 0,
+    postHistoryInstructions:
+      typeof data.postHistoryInstructions === 'string'
+        ? data.postHistoryInstructions
+        : typeof data.post_history_instructions === 'string'
+          ? data.post_history_instructions
+          : undefined,
+    postHistoryInstructionsEnabled:
+      typeof data.postHistoryInstructionsEnabled === 'boolean'
+        ? data.postHistoryInstructionsEnabled
+        : undefined,
+    nsfwPhiControlNote:
+      typeof data.nsfwPhiControlNote === 'boolean'
+        ? data.nsfwPhiControlNote
+        : undefined,
   };
 }
 
@@ -388,6 +406,16 @@ export function parseCharacterCardJson(
                 ? entry.name.trim()
                 : `Entrada ${idx + 1}`,
           keys: keys.length > 0 ? keys : ['mundo'],
+          ...(Array.isArray(entry.triggers)
+            ? {
+                triggers: entry.triggers.filter(
+                  (t): t is string => typeof t === 'string' && t.trim().length > 0
+                ),
+              }
+            : {}),
+          ...(typeof entry.depth === 'number' && Number.isFinite(entry.depth)
+            ? { depth: Math.max(0, Math.round(entry.depth)) }
+            : {}),
           content,
           enabled: entry.enabled !== false,
         };
@@ -586,6 +614,16 @@ export function parseUnifiedWorkspaceJson(rawJson: string): UnifiedWorkspaceBund
                   ? entry.titulo.trim()
                   : `Entrada ${eIdx + 1}`,
             keys: keys.length > 0 ? keys : ['historia'],
+            ...(Array.isArray(entry.triggers)
+              ? {
+                  triggers: entry.triggers
+                    .map(String)
+                    .filter((t) => t.trim().length > 0),
+                }
+              : {}),
+            ...(typeof entry.depth === 'number' && Number.isFinite(entry.depth)
+              ? { depth: Math.max(0, Math.round(entry.depth)) }
+              : {}),
             content,
             enabled:
               typeof entry.enabled === 'boolean'

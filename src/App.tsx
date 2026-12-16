@@ -1021,6 +1021,10 @@ export default function App() {
           allowFallback: false,
           adultMode: effectiveChat.adultMode === true,
           adultPresetId: char.adultPresetId || undefined,
+          nsfwPhiLevel: effectiveChat.nsfwPhiLevel ?? 0,
+          nsfwPhiAutoSampler: effectiveChat.nsfwPhiAutoSampler === true,
+          nsfwPhiCustomText: effectiveChat.nsfwPhiCustomText || undefined,
+          nsfwPhiControlNote: effectiveChat.nsfwPhiControlNote !== false,
           openrouterPreset: effectiveChat.openrouterPreset,
           temperature: modelParams?.temperature ?? effectiveChat.temperature,
           maxTokens: modelParams?.max_tokens ?? effectiveChat.maxTokens,
@@ -1048,6 +1052,11 @@ export default function App() {
             exampleDialogs: char.exampleDialogs ?? char.exampleDialogue,
             authorNote: char.authorNote,
             systemPrompt: char.systemPrompt,
+            postHistoryInstructions: char.postHistoryInstructions,
+            postHistoryInstructionsEnabled:
+              char.postHistoryInstructionsEnabled === true,
+            nsfwPhiLevel: char.nsfwPhiLevel ?? 0,
+            nsfwPhiControlNote: char.nsfwPhiControlNote,
           },
           userPersona: {
             name: effectiveAddressUserName,

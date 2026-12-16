@@ -19,6 +19,12 @@ import type {
   WorldInfo,
 } from '../types/tavern';
 import { ELEVENLABS_PRESET_VOICES, PRESET_VOICES } from '../data/presets';
+import {
+  NSFW_PHI_PRESETS,
+  buildNsfwPhiText,
+  getNsfwPhiPreset,
+  normalizeNsfwPhiLevel,
+} from '../data/nsfwPhiPresets';
 import { Avatar } from './Avatar';
 import {
   exportCharacterCardV2,
@@ -762,6 +768,124 @@ export function CharacterEditorView({
                 className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-violet-400"
               />
             </div>
+          </div>
+
+          <div className="rounded-xl border border-[#3b1a22] bg-[#130c0f] p-3 sm:p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-[#f7e9ec]">
+                PHI NSFW del personaje (post-history instructions)
+              </div>
+              <span className="text-[10px] text-[#b98b96]">
+                Se envía después de todo el historial
+              </span>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[#e9cfd5] mb-1.5">
+                Nivel NSFW para este personaje
+              </label>
+              <select
+                value={normalizeNsfwPhiLevel(character.nsfwPhiLevel ?? 0)}
+                onChange={(e) =>
+                  onUpdateCharacter({
+                    nsfwPhiLevel: normalizeNsfwPhiLevel(Number(e.target.value)),
+                  })
+                }
+                className="w-full rounded-lg bg-[#090607] border border-[#3b1a22] px-3 py-2 text-xs text-[#f7e9ec] focus:outline-none focus:border-[#e11d48]"
+              >
+                <option value={0}>Usar nivel global</option>
+                {NSFW_PHI_PRESETS.map((preset) => (
+                  <option key={preset.id} value={preset.level}>
+                    {preset.level} · {preset.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <label className="flex items-start gap-2 text-[11px] text-[#e9cfd5] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={character.postHistoryInstructionsEnabled === true}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  const level = normalizeNsfwPhiLevel(character.nsfwPhiLevel || 1) || 1;
+                  const template = buildNsfwPhiText(level, {
+                    includeControlNote: character.nsfwPhiControlNote !== false,
+                  });
+                  onUpdateCharacter({
+                    postHistoryInstructionsEnabled: checked,
+                    ...(checked && !character.postHistoryInstructions?.trim()
+                      ? { postHistoryInstructions: template }
+                      : {}),
+                  });
+                }}
+                className="accent-rose-600 w-4 h-4 mt-0.5"
+              />
+              <span>
+                Usar PHI del personaje (tiene prioridad sobre la PHI global cuando está activada).
+              </span>
+            </label>
+            {(() => {
+              const rawLevel = normalizeNsfwPhiLevel(character.nsfwPhiLevel ?? 0);
+              const templateLevel = rawLevel > 0 ? rawLevel : 1;
+              const preset = getNsfwPhiPreset(templateLevel);
+              const includeControlNote = character.nsfwPhiControlNote !== false;
+              const template = buildNsfwPhiText(templateLevel, {
+                includeControlNote,
+              });
+              return (
+                <div className="space-y-2">
+                  <p className="text-[11px] leading-relaxed text-[#b98b96]">
+                    {rawLevel > 0
+                      ? preset?.description
+                      : 'Sin override de nivel: usa el nivel global. La plantilla de abajo es la de referencia del Nivel 1.'}
+                  </p>
+                  <textarea
+                    value={character.postHistoryInstructions ?? ''}
+                    onChange={(e) =>
+                      onUpdateCharacter({ postHistoryInstructions: e.target.value })
+                    }
+                    rows={6}
+                    placeholder={template}
+                    className="w-full rounded-lg bg-[#090607] border border-[#3b1a22] px-3 py-2 text-xs font-mono-tabular text-[#f7e9ec] placeholder:text-[#7d6a70] focus:outline-none focus:border-[#e11d48]"
+                  />
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateCharacter({
+                          postHistoryInstructions: template,
+                          postHistoryInstructionsEnabled: true,
+                        })
+                      }
+                      className="px-2.5 py-1.5 text-[11px] font-medium rounded-md border border-[#3b1a22] text-[#fda4af] hover:bg-[#1a0d12] cursor-pointer"
+                    >
+                      Restaurar plantilla del nivel {templateLevel}
+                    </button>
+                    {preset?.controlNote && (
+                      <label className="flex items-center gap-2 text-[11px] text-[#e9cfd5] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={includeControlNote}
+                          onChange={(e) =>
+                            onUpdateCharacter({ nsfwPhiControlNote: e.target.checked })
+                          }
+                          className="accent-rose-600 w-4 h-4"
+                        />
+                        <span>Incluir nota de control</span>
+                      </label>
+                    )}
+                  </div>
+                  {preset && (
+                    <p className="text-[10px] text-[#b98b96]">
+                      Sampler recomendado nivel {templateLevel}: temp{' '}
+                      {preset.recommendedSampler.temperature} · top_p{' '}
+                      {preset.recommendedSampler.topP} · maxTokens{' '}
+                      {preset.recommendedSampler.maxTokens} · repeat_penalty{' '}
+                      {preset.recommendedSampler.repeatPenalty}
+                    </p>
+                  )}
+                </div>
+              );
+            })()}
           </div>
 
           {/* Chatterbox WAV Voice Profile */}

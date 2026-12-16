@@ -10,6 +10,10 @@ export interface LorebookEntry {
   id: string;
   name: string;
   keys: string[];
+  /** Triggers condicionales (case-insensitive). Si hay triggers, se usan como condición de inyección. */
+  triggers?: string[];
+  /** Profundidad de inyección: 0 = al final (mini-PHI); >0 = antes de N mensajes del final. */
+  depth?: number;
   content: string;
   enabled: boolean;
 }
@@ -39,6 +43,14 @@ export interface CharacterCard {
   /** Nota del autor: instrucciones de sesión que el modelo debe recordar. */
   authorNote?: string;
   systemPrompt: string;
+  /** Nivel NSFW PHI del personaje (0 = usar el global, 1..4 = override). */
+  nsfwPhiLevel?: number;
+  /** Post-history instructions propias del personaje (máxima prioridad). */
+  postHistoryInstructions?: string;
+  /** Si está activo, usa la PHI del personaje en lugar de la global. */
+  postHistoryInstructionsEnabled?: boolean;
+  /** Incluir nota de control en PHI de niveles 3/4 (default true). */
+  nsfwPhiControlNote?: boolean;
   worldId: string;
   voiceWavFile: string;
   voiceId: string;
@@ -282,6 +294,14 @@ export interface ChatModelConfig {
   promptProfile?: string;
   /** Modo adulto +18: inyecta directiva explícita y evita censura en medios. */
   adultMode?: boolean;
+  /** Nivel de PHI NSFW global: 0 = off, 1..4 = plantilla. */
+  nsfwPhiLevel?: number;
+  /** Aplicar parámetros de sampler recomendados según nsfwPhiLevel. */
+  nsfwPhiAutoSampler?: boolean;
+  /** Texto PHI global personalizado (vacío = plantilla del nivel). */
+  nsfwPhiCustomText?: string;
+  /** Incluir nota de control en PHI de niveles 3/4 (default true). */
+  nsfwPhiControlNote?: boolean;
 }
 
 export interface WavVoiceAsset {
