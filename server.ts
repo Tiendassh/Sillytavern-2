@@ -1414,7 +1414,7 @@ function sanitizeAvatarFilename(raw: string): string {
   const ext = extMatch ? extMatch[0].toLowerCase().replace('jpeg', 'jpg') : '.png';
   const base = path.basename(raw.trim()).replace(/\.(png|jpe?g|webp|gif)$/i, '');
   const clean = base.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
-  return `${clean || 'avatar'}-${Date.now().toString(36)}${ext}`;
+  return `${clean || 'avatar'}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}${ext}`;
 }
 
 function sanitizeWavFilename(raw: string): string {
@@ -6298,21 +6298,44 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
   const cardToCharacter = (
     data: CardRecord,
     avatarUrl: string,
-    worldId: string
+    worldId: string,
+    fixedId?: string
   ): CharacterCard => {
-    const name = cardStr(data.name) || cardStr(data.char_name) || 'Personaje importado';
+    const name = cardStr(data.name) || cardStr(data.char_name);
+    if (!name) {
+      throw new Error('La tarjeta no tiene nombre de personaje.');
+    }
     const mesExample =
       cardStr(data.mes_example) ||
       cardStr(data.example_dialogue) ||
       cardStr(data.exampleDialogs);
     const creatorNotes = cardStr(data.creator_notes);
     const postHistory = cardStr(data.post_history_instructions);
+    const rawTags = Array.isArray(data.tags)
+      ? data.tags
+      : typeof data.tags === 'string'
+        ? data.tags.split(',')
+        : [];
+    const tags = rawTags
+      .map((tag) => cardStr(tag))
+      .filter(Boolean)
+      .slice(0, 32);
+    const fallbackAvatar =
+      cardStr(data.avatar_url) ||
+      cardStr(data.avatarUrl) ||
+      cardStr(data.avatar);
+    const usableFallbackAvatar =
+      /^(https?:\/\/|\/api\/avatars\/file\/)/i.test(fallbackAvatar)
+        ? fallbackAvatar
+        : '';
     return {
-      id: `char-${Date.now().toString(36)}`,
+      id:
+        fixedId ||
+        `char-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
       name,
       tagline:
         (cardStr(data.tagline) || creatorNotes).slice(0, 72) || 'Personaje importado',
-      avatar: avatarUrl || cardStr(data.avatar),
+      avatar: avatarUrl || usableFallbackAvatar,
       description:
         cardStr(data.description) || cardStr(data.descripcion) || '',
       personality:
@@ -6327,6 +6350,7 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
       postHistoryInstructions: postHistory || undefined,
       postHistoryInstructionsEnabled: false,
       nsfwPhiLevel: 0,
+      tags,
       worldId,
       voiceWavFile: '',
       voiceId: process.env.DEFAULT_VOICE?.trim() || 'camila-ar',
@@ -6334,6 +6358,12 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
       voiceExaggeration: 0.5,
       voiceCfgWeight: 0.5,
     };
+  };
+
+  const saveImportedAvatar = (blob: Buffer, baseName: string): string => {
+    const filename = sanitizeAvatarFilename(`${baseName || 'tarjeta'}.png`);
+    fs.writeFileSync(path.join(AVATARS_DIR, filename), blob);
+    return `/api/avatars/file/${encodeURIComponent(filename)}`;
   };
 
   app.post(
@@ -6345,7 +6375,7 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
             err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE'
               ? 'La tarjeta supera el límite de 10 MB.'
               : 'No se pudo leer el archivo subido.';
-          res.status(400).json({ error: message });
+          res.status(400).json({ ok: false, error: message });
           return;
         }
         next();
@@ -6356,11 +6386,14 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
         ensureDataDirs();
         const file = (req as Request & { file?: Express.Multer.File }).file;
         if (!file || !file.buffer || file.buffer.length < 8) {
-          res.status(400).json({ error: 'Falta el archivo de la tarjeta (campo "file").' });
+          res.status(400).json({
+            ok: false,
+            error: 'Falta el archivo de la tarjeta (campo "file").',
+          });
           return;
         }
-        const isPng =
-          file.buffer.readUInt32BE(0) === 0x89504e47;
+        const isPng = file.buffer.readUInt32BE(0) === 0x89504e47;
+        const warnings: string[] = [];
         let data: CardRecord | null = null;
         let avatarUrl = '';
 
@@ -6370,37 +6403,65 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
             pngTextChunk(file.buffer, ['chara']);
           if (!rawChunk) {
             res.status(400).json({
-              error: 'El PNG no tiene metadatos de personaje (chunk chara/ccv3).',
+              ok: false,
+              error:
+                'El PNG no contiene una tarjeta de personaje SillyTavern (chunk chara/ccv3).',
             });
             return;
           }
           data = parseCardPayload(rawChunk);
           if (!data) {
-            res.status(400).json({ error: 'Los metadatos del PNG no son una tarjeta válida.' });
+            res.status(400).json({
+              ok: false,
+              error: 'El PNG contiene una tarjeta SillyTavern dañada (JSON inválido).',
+            });
             return;
           }
-          const filename = sanitizeAvatarFilename(`${cardStr(data.name) || 'tarjeta'}.png`);
-          fs.writeFileSync(path.join(AVATARS_DIR, filename), file.buffer);
-          avatarUrl = `/api/avatars/file/${encodeURIComponent(filename)}`;
+          const baseName =
+            cardStr(data.name) || cardStr(data.char_name) || 'tarjeta';
+          avatarUrl = saveImportedAvatar(file.buffer, baseName);
         } else {
           const text = file.buffer.toString('utf-8');
           data = parseCardPayload(text);
           if (!data) {
             res.status(400).json({
-              error: 'El archivo no es un JSON de personaje válido (ni .png con metadatos).',
+              ok: false,
+              error:
+                'El archivo no es un JSON de personaje válido (ni .png con metadatos).',
             });
             return;
           }
-          const avatarField = cardStr(data.avatar);
+          const avatarField =
+            cardStr(data.avatar_url) ||
+            cardStr(data.avatarUrl) ||
+            cardStr(data.avatar);
           if (avatarField.startsWith('data:image/')) {
             const b64 = avatarField.split(',', 2)[1] || '';
             const blob = Buffer.from(b64, 'base64');
             if (blob.length > 50) {
-              const filename = sanitizeAvatarFilename(`${cardStr(data.name) || 'tarjeta'}.png`);
-              fs.writeFileSync(path.join(AVATARS_DIR, filename), blob);
-              avatarUrl = `/api/avatars/file/${encodeURIComponent(filename)}`;
+              const baseName =
+                cardStr(data.name) || cardStr(data.char_name) || 'tarjeta';
+              avatarUrl = saveImportedAvatar(blob, baseName);
             }
+          } else if (/^(https?:\/\/|\/api\/avatars\/file\/)/i.test(avatarField)) {
+            avatarUrl = avatarField;
           }
+        }
+
+        if (!cardStr(data.name) && !cardStr(data.char_name)) {
+          res.status(400).json({
+            ok: false,
+            error: 'La tarjeta no tiene nombre de personaje.',
+          });
+          return;
+        }
+        if (data.character_book) {
+          warnings.push(
+            'La tarjeta incluye un lorebook (character_book); no se importó automáticamente.'
+          );
+        }
+        if (Array.isArray(data.tags) && data.tags.length > 32) {
+          warnings.push('La tarjeta tenía más de 32 tags; se conservaron los primeros 32.');
         }
 
         const { workspaceFile } = getScopedFiles(
@@ -6409,19 +6470,73 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
         const { root, body } = readWorkspaceDoc(workspaceFile);
         const mundos = Array.isArray(body.mundos) ? (body.mundos as CardRecord[]) : [];
         const firstWorldId = cardStr(mundos[0]?.id);
-        const character = cardToCharacter(data, avatarUrl, firstWorldId);
         const personajes = Array.isArray(body.personajes)
-          ? (body.personajes as CardRecord[])
+          ? ([...(body.personajes as CardRecord[])] as CardRecord[])
           : [];
-        const nextPersonajes: CardRecord[] = [
-          ...personajes,
-          character as unknown as CardRecord,
-        ];
+        const nameKey = (
+          cardStr(data.name) || cardStr(data.char_name)
+        ).toLowerCase();
+        const cardId = cardStr(data.id);
+        const existingIdx = personajes.findIndex((p) => {
+          const existingName = cardStr(p?.name).toLowerCase();
+          const existingId = cardStr(p?.id);
+          return existingName === nameKey || (cardId && existingId === cardId);
+        });
+
+        let character: CharacterCard;
+        let created = true;
+        if (existingIdx >= 0) {
+          const existing = personajes[existingIdx] as unknown as CharacterCard;
+          const fresh = cardToCharacter(
+            data,
+            avatarUrl || existing.avatar || '',
+            existing.worldId || firstWorldId,
+            existing.id
+          );
+          character = {
+            ...existing,
+            ...fresh,
+            id: existing.id,
+            avatar: avatarUrl || existing.avatar || fresh.avatar,
+            worldId: existing.worldId || fresh.worldId,
+            voiceWavFile: existing.voiceWavFile ?? fresh.voiceWavFile,
+            voiceId: existing.voiceId || fresh.voiceId,
+            voiceSpeed:
+              typeof existing.voiceSpeed === 'number'
+                ? existing.voiceSpeed
+                : fresh.voiceSpeed,
+            voiceExaggeration:
+              typeof existing.voiceExaggeration === 'number'
+                ? existing.voiceExaggeration
+                : fresh.voiceExaggeration,
+            voiceCfgWeight:
+              typeof existing.voiceCfgWeight === 'number'
+                ? existing.voiceCfgWeight
+                : fresh.voiceCfgWeight,
+            nsfwPhiLevel:
+              typeof existing.nsfwPhiLevel === 'number'
+                ? existing.nsfwPhiLevel
+                : fresh.nsfwPhiLevel,
+            adultPresetId: existing.adultPresetId,
+            characterPromptPrefix: existing.characterPromptPrefix,
+            negativePrompt: existing.negativePrompt,
+          };
+          personajes[existingIdx] = character as unknown as CardRecord;
+          created = false;
+          warnings.push(
+            `Ya existía un personaje llamado «${character.name}»: se actualizó su ficha existente.`
+          );
+        } else {
+          character = cardToCharacter(data, avatarUrl, firstWorldId);
+          personajes.push(character as unknown as CardRecord);
+        }
+
         const nextBody: CardRecord = {
+          ...body,
           version: typeof body.version === 'number' ? body.version : 1,
           usuario: body.usuario,
           mundos,
-          personajes: nextPersonajes,
+          personajes,
           chats:
             body.chats && typeof body.chats === 'object' ? body.chats : {},
           personajeActivoId: character.id,
@@ -6431,11 +6546,14 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
         res.json({
           ok: true,
           character,
-          total: nextPersonajes.length,
+          created,
+          warnings,
+          total: personajes.length,
           source: isPng ? 'png' : 'json',
         });
       } catch (err) {
         res.status(500).json({
+          ok: false,
           error:
             err instanceof Error
               ? `No se pudo importar la tarjeta: ${err.message}`
@@ -6479,7 +6597,7 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
               : char.authorNote || '',
           system_prompt: char.systemPrompt || '',
           avatar: 'none',
-          tags: [],
+          tags: Array.isArray(char.tags) ? char.tags : [],
           extensions: {
             world: world ? cardStr(world.name) : '',
             chatterbox_voice: {

@@ -63,6 +63,8 @@ export interface CharacterCard {
   characterPromptPrefix?: string;
   /** Negative prompt específico del personaje (se combina con el global). */
   negativePrompt?: string;
+  /** Tags importados de la tarjeta de personaje (SillyTavern v2/v3). */
+  tags?: string[];
 }
 
 export interface UserPersona {

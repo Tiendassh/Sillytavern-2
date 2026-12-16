@@ -3,6 +3,7 @@ import {
   Camera,
   Download,
   Globe,
+  ImagePlus,
   Images,
   Loader2,
   Plus,
@@ -41,6 +42,7 @@ interface CharacterEditorViewProps {
   userPersona: UserPersona;
   onUpdateCharacter: (patch: Partial<CharacterCard>) => void;
   onCreateCharacter: () => void;
+  onOpenImportModal: () => void;
   onImportJsonFile: (rawJson: string) => void;
   onDeleteCharacter: (id: string) => void;
   onCreateQuickWorld: (name: string) => string;
@@ -60,6 +62,7 @@ export function CharacterEditorView({
   userPersona,
   onUpdateCharacter,
   onCreateCharacter,
+  onOpenImportModal,
   onImportJsonFile,
   onDeleteCharacter,
   onCreateQuickWorld,
@@ -285,11 +288,19 @@ export function CharacterEditorView({
             />
             <button
               type="button"
+              onClick={onOpenImportModal}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-violet-400 text-slate-950 hover:bg-violet-300 whitespace-nowrap cursor-pointer"
+            >
+              <ImagePlus className="w-3.5 h-3.5" />
+              <span>Cargar personaje (PNG)</span>
+            </button>
+            <button
+              type="button"
               onClick={() => jsonInputRef.current?.click()}
               className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-700 bg-slate-800/80 text-slate-200 hover:bg-slate-700/80 whitespace-nowrap cursor-pointer"
             >
               <Upload className="w-3.5 h-3.5" />
-              <span>Importar JSON</span>
+              <span>Importar workspace JSON</span>
             </button>
             <button
               type="button"

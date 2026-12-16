@@ -43,6 +43,7 @@ import { SettingsView } from './components/SettingsView';
 import { ConfigMenuModal, type ConfigTabId } from './components/ConfigMenuModal';
 import { FullscreenImageVisor } from './components/FullscreenImageVisor';
 import { PhotoGalleryModal } from './components/PhotoGalleryModal';
+import { ImportCharactersModal } from './components/ImportCharactersModal';
 import {
   applyTavernMacros,
   buildUnifiedBundle,
@@ -151,7 +152,7 @@ export default function App() {
   const [galleryCharId, setGalleryCharId] = useState<string | null>(null);
   const [galleryRefresh, setGalleryRefresh] = useState(0);
   const [charSearch, setCharSearch] = useState('');
-  const importCardInputRef = useRef<HTMLInputElement | null>(null);
+  const [importModalOpen, setImportModalOpen] = useState(false);
   const [importStatus, setImportStatus] = useState<
     { kind: 'ok' | 'error'; text: string } | null
   >(null);
@@ -2333,38 +2334,21 @@ export default function App() {
     setActiveTab('characters');
   };
 
-  const handleImportCharacterCard = async (file: File) => {
-    setImportStatus(null);
-    const form = new FormData();
-    form.append('file', file);
-    try {
-      const res = await apiFetch('/api/characters/import', {
-        method: 'POST',
-        body: form,
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        ok?: boolean;
-        character?: CharacterCard;
-        error?: string;
-      };
-      if (!res.ok || !data.ok || !data.character) {
-        throw new Error(data.error || `No se pudo importar (HTTP ${res.status}).`);
-      }
-      const imported = data.character;
-      setCharacters((prev) => [imported, ...prev.filter((c) => c.id !== imported.id)]);
-      setActiveCharId(imported.id);
-      setActiveTab('characters');
-      setImportStatus({
-        kind: 'ok',
-        text: `«${imported.name}» importado con su avatar, diálogos de ejemplo y nota del autor.`,
-      });
-    } catch (err) {
-      setImportStatus({
-        kind: 'error',
-        text:
-          err instanceof Error ? err.message : 'No se pudo importar la tarjeta.',
-      });
-    }
+  const handleImportedCharacter = (character: CharacterCard, created: boolean) => {
+    setCharacters((prev) => {
+      const exists = prev.some((c) => c.id === character.id);
+      return exists
+        ? prev.map((c) => (c.id === character.id ? character : c))
+        : [character, ...prev];
+    });
+    setActiveCharId(character.id);
+    setActiveTab('characters');
+    setImportStatus({
+      kind: 'ok',
+      text: created
+        ? `«${character.name}» importado con su avatar, diálogos de ejemplo y nota del autor.`
+        : `«${character.name}» actualizado desde la tarjeta importada.`,
+    });
   };
 
   const handleImportJsonBundleOrCard = (rawJson: string) => {
@@ -2658,6 +2642,18 @@ export default function App() {
                 className="w-full min-h-[44px] rounded-full bg-white border border-[#2e1a21] pl-10 pr-4 py-2 text-sm text-[#f7e9ec] placeholder:text-[#7d6a70] focus:outline-none focus:border-pink-300 focus:ring-2 focus:ring-rose-500/20 shadow-[0_2px_10px_rgba(190,110,180,0.06)]"
               />
             </div>
+            <button
+              type="button"
+              onClick={() => {
+                setImportModalOpen(true);
+                setSidebarOpen(false);
+              }}
+              className="candy-btn candy-btn--soft mt-2.5 w-full !min-h-[40px]"
+              aria-label="Cargar personajes (PNG)"
+            >
+              <Upload className="w-4 h-4" />
+              <span>Cargar personajes (PNG)</span>
+            </button>
           </div>
 
           <div className="flex-1 overflow-y-auto px-2.5 pb-3 grid grid-cols-2 gap-2 content-start lg:flex lg:flex-col lg:gap-1.5">
@@ -2805,26 +2801,15 @@ export default function App() {
             </nav>
 
             <div className="flex items-center gap-1.5 shrink-0">
-              <input
-                ref={importCardInputRef}
-                type="file"
-                accept=".json,.png,application/json,image/png"
-                className="hidden"
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  e.target.value = '';
-                  if (file) void handleImportCharacterCard(file);
-                }}
-              />
               <button
                 type="button"
-                onClick={() => importCardInputRef.current?.click()}
+                onClick={() => setImportModalOpen(true)}
                 className="candy-btn candy-btn--soft !min-h-[40px] !px-2.5 sm:!px-3.5"
-                aria-label="Importar personaje"
-                title="Importar personaje (.json o .png)"
+                aria-label="Cargar personajes (PNG)"
+                title="Cargar personajes (.png o .json)"
               >
                 <Upload className="w-4 h-4" />
-                <span className="hidden sm:inline">Importar</span>
+                <span className="hidden sm:inline">Importar PNG</span>
               </button>
               <button
                 type="button"
@@ -2938,6 +2923,7 @@ export default function App() {
                 )
               }
               onCreateCharacter={handleCreateCharacter}
+              onOpenImportModal={() => setImportModalOpen(true)}
               onImportJsonFile={handleImportJsonBundleOrCard}
               onDeleteCharacter={handleDeleteCharacter}
               onCreateQuickWorld={handleCreateQuickWorld}
@@ -3087,6 +3073,12 @@ export default function App() {
         }
         sessions={sessions}
         contextDepth={chatConfig.contextDepth}
+      />
+
+      <ImportCharactersModal
+        isOpen={importModalOpen}
+        onClose={() => setImportModalOpen(false)}
+        onImported={handleImportedCharacter}
       />
 
       {importStatus && (
