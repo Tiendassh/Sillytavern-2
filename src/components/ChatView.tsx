@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Edit3,
+  Flame,
   Globe,
   Images,
   Loader2,
@@ -38,6 +39,8 @@ import type {
   UserPersona,
   WorldInfo,
 } from '../types/tavern';
+import { getAdultPresetById } from '../data/adultPresets';
+import { AdultPresetPicker } from './AdultPresetPicker';
 import { Avatar } from './Avatar';
 import { FullscreenImageVisor } from './FullscreenImageVisor';
 import {
@@ -71,6 +74,9 @@ interface ChatViewProps {
   /** Viene de GET /api/media/status (available). Si es false, no se muestran foto/video/avatar. */
   mediaAvailable?: boolean;
   adultMode?: boolean;
+  activeAdultPresetId?: string | null;
+  onSelectAdultPreset?: (presetId: string | null) => void;
+  adultPresetNotice?: string | null;
   generatingPhoto?: boolean;
   onGeneratePhoto?: () => void;
   onOpenGallery?: () => void;
@@ -151,6 +157,9 @@ export function ChatView({
   isGenerating,
   mediaAvailable = false,
   adultMode = false,
+  activeAdultPresetId = null,
+  onSelectAdultPreset,
+  adultPresetNotice = null,
   generatingPhoto = false,
   onGeneratePhoto,
   onOpenGallery,
@@ -188,8 +197,14 @@ export function ChatView({
   onOpenAvatarVisor,
   onCloseAvatarVisor,
 }: ChatViewProps) {
+  const activeAdultPreset = activeAdultPresetId
+    ? getAdultPresetById(activeAdultPresetId)
+    : character.adultPresetId
+      ? getAdultPresetById(character.adultPresetId)
+      : null;
   const [input, setInput] = useState('');
   const [menuOpen, setMenuOpen] = useState(false);
+  const [presetSheetOpen, setPresetSheetOpen] = useState(false);
   const [immersed, setImmersed] = useState(false);
   const [subtitleExpanded, setSubtitleExpanded] = useState(false);
   const [liveSeconds, setLiveSeconds] = useState(0);
@@ -355,6 +370,7 @@ export function ChatView({
         body: JSON.stringify({
           character,
           adultMode: adultMode === true,
+          adultPresetId: activeAdultPresetId || character.adultPresetId || undefined,
           strength: 0.45,
         }),
       });
@@ -1166,6 +1182,17 @@ export function ChatView({
                     Rol +18
                   </span>
                 )}
+                {activeAdultPreset && (
+                  <button
+                    type="button"
+                    onClick={() => setPresetSheetOpen(true)}
+                    className="candy-chip inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold border border-[#e11d48]/70 bg-[#1f0c12] text-[#fecdd3] cursor-pointer"
+                    title="Cambiar preset +18"
+                  >
+                    <span>{activeAdultPreset.icon}</span>
+                    <span className="max-w-[130px] truncate">{activeAdultPreset.name}</span>
+                  </button>
+                )}
                 {mediaAvailable && (
                   <span className="candy-chip px-2.5 py-1 rounded-full text-[10px] font-semibold border">
                     Foto y video
@@ -1243,6 +1270,18 @@ export function ChatView({
                       <Radio className={`w-4 h-4 ${liveSession ? 'text-white' : 'text-[#f43f5e]'}`} />
                     )}
                     <span>{liveSession ? 'En vivo…' : liveStarting ? 'Conectando…' : 'En vivo'}</span>
+                  </button>
+                )}
+                {onSelectAdultPreset && (
+                  <button
+                    type="button"
+                    onClick={() => setPresetSheetOpen(true)}
+                    className={`candy-btn min-h-[42px] !px-3.5 text-xs ${
+                      activeAdultPresetId ? 'candy-btn--primary' : 'candy-btn--soft'
+                    }`}
+                  >
+                    <Flame className={`w-4 h-4 ${activeAdultPresetId ? 'text-white' : 'text-[#f43f5e]'}`} />
+                    <span>{activeAdultPresetId ? 'Preset +18' : 'Presets +18'}</span>
                   </button>
                 )}
                 {heroVoiceText && (
@@ -1627,6 +1666,21 @@ export function ChatView({
             </div>
           )}
 
+          {/* Ayuda de modo libre /sd */}
+          {/^\/sd(\s|$)/i.test(input.trim()) && (
+            <div className="rounded-2xl border border-[#3b1a22] bg-[#130c0f] px-3 py-2 text-[11px] text-[#e9cfd5] leading-relaxed">
+              <span className="font-semibold text-[#fda4af]">Modo libre:</span>{' '}
+              <span className="font-mono">/sd &lt;prompt&gt;</span> genera la imagen con tu prompt exacto
+              (sin LLM ni prefijo del personaje; suma el Common Prompt Prefix global).{' '}
+              <span className="font-mono">/sd raw_last</span> usa el último mensaje del chat tal cual.
+            </div>
+          )}
+          {!/^\/sd(\s|$)/i.test(input.trim()) && (
+            <div className="flex justify-end pr-1 -mb-1 text-[10px] text-[#9d848b] select-none">
+              /sd prompt · /sd raw_last
+            </div>
+          )}
+
           {/* Input fijo con botón circular */}
           <div className="flex items-end gap-2">
             <div className="flex-1 min-w-0 flex items-center gap-1 rounded-[26px] bg-white border border-[#2e1a21] shadow-[0_6px_24px_rgba(190,110,180,0.14)] pl-4 pr-1.5 py-1.5">
@@ -1865,6 +1919,24 @@ export function ChatView({
                           <Radio className="w-4 h-4" />
                         )}
                         <span>{liveSession ? 'Transmitiendo en vivo…' : 'Transmitir en vivo'}</span>
+                      </button>
+                    )}
+
+                    {onSelectAdultPreset && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          setPresetSheetOpen(true);
+                        }}
+                        className="w-full min-h-[44px] flex items-center justify-center gap-2 px-3 py-2 text-sm font-semibold rounded-2xl border border-[#e11d48]/70 bg-[#1b0a10] text-[#fda4af] hover:bg-[#2a1018] cursor-pointer"
+                      >
+                        <Flame className="w-4 h-4" />
+                        <span>
+                          {activeAdultPreset
+                            ? `Preset +18: ${activeAdultPreset.name}`
+                            : 'Presets +18 / Contenido adulto'}
+                        </span>
                       </button>
                     )}
                   </div>
@@ -2140,6 +2212,54 @@ export function ChatView({
                 </button>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Bottom-sheet de Presets +18 accesible desde el chat */}
+      {presetSheetOpen && (
+        <div className="fixed inset-0 z-[70] flex items-end sm:items-center justify-center">
+          <button
+            type="button"
+            aria-label="Cerrar presets +18"
+            onClick={() => setPresetSheetOpen(false)}
+            className="absolute inset-0 bg-black/75 backdrop-blur-sm cursor-pointer"
+          />
+          <div className="relative w-full sm:max-w-2xl max-h-[88dvh] overflow-y-auto rounded-t-[28px] sm:rounded-3xl border border-[#7f1d1d]/70 bg-[#090607] text-[#f7e9ec] shadow-2xl p-4 sm:p-5">
+            <div className="flex items-start justify-between gap-3 mb-3">
+              <div>
+                <h3 className="flex items-center gap-2 text-base font-bold text-[#f7e9ec]">
+                  <Flame className="w-4 h-4 text-[#f43f5e]" />
+                  Presets +18 / Contenido adulto
+                </h3>
+                <p className="text-[11px] text-[#b99aa1] mt-1">
+                  Se aplican al chat, foto, video y vivo de {character.name}. Solo adultos 18+.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPresetSheetOpen(false)}
+                className="w-10 h-10 rounded-full flex items-center justify-center border border-[#3b1520] bg-[#130c0f] text-[#fda4af] hover:bg-[#2a1018] cursor-pointer shrink-0"
+                aria-label="Cerrar"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {adultPresetNotice && (
+              <div className="mb-3 rounded-lg border border-[#e11d48]/60 bg-[#1b0a10] px-3 py-2 text-[11px] text-[#fecdd3]">
+                {adultPresetNotice}
+              </div>
+            )}
+            {onSelectAdultPreset ? (
+              <AdultPresetPicker
+                selectedId={activeAdultPresetId || character.adultPresetId || null}
+                onSelect={onSelectAdultPreset}
+              />
+            ) : (
+              <p className="text-xs text-[#b99aa1]">
+                El selector de presets no está disponible en esta vista.
+              </p>
+            )}
           </div>
         </div>
       )}

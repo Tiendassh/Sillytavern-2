@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import type {
+  AdultPreset,
   CharacterCard,
   ImageGenConfig,
   PhotoTriggerKind,
@@ -51,6 +52,28 @@ import {
   getColabHealth,
   invalidateColabHealth,
 } from './src/utils/colabMedia.ts';
+import {
+  ADULT_PRESETS,
+  coerceAdultPreset,
+} from './src/data/adultPresets.ts';
+
+/**
+ * Resuelve el preset +18 desde el body (por id u objeto adultPreset) o, como
+ * fallback, desde el personaje (adultPresetId persistido por personaje).
+ */
+function resolveAdultPresetFromBody(body: {
+  adultPresetId?: string;
+  adultPreset?: unknown;
+  character?: { adultPresetId?: string };
+  personaje?: { adultPresetId?: string };
+}): AdultPreset | null {
+  const direct =
+    coerceAdultPreset(body.adultPreset) ||
+    coerceAdultPreset(body.adultPresetId) ||
+    coerceAdultPreset(body.character?.adultPresetId) ||
+    coerceAdultPreset(body.personaje?.adultPresetId);
+  return direct;
+}
 
 const IS_PROD =
   process.env.NODE_ENV === 'production' || process.argv.includes('--prod');
@@ -244,13 +267,14 @@ function buildGalleryPrompt(params: {
   scene: SceneState;
   request: ReturnType<typeof parsePhotoRequest>;
   adultMode?: boolean;
+  adultPreset?: AdultPreset | null;
 }): {
   prompt: string;
   promptBase: string;
   negativePrompt: string;
   etiqueta: string;
 } {
-  const { character, scene, request, adultMode } = params;
+  const { character, scene, request, adultMode, adultPreset } = params;
   const name = (character.name || 'Personaje').trim() || 'Personaje';
   const desc =
     (typeof character.description === 'string' ? character.description : '')
@@ -271,6 +295,7 @@ function buildGalleryPrompt(params: {
   const prompt = [
     promptBase,
     adultMode ? ADULT_MODE_MEDIA_PROMPT + '.' : '',
+    adultPreset?.promptFragment ? adultPreset.promptFragment + '.' : '',
     `Encuadre: ${request.shot}.`,
     `Lugar: ${lugar}.`,
     `Vestimenta: ${ropa}.`,
@@ -281,10 +306,17 @@ function buildGalleryPrompt(params: {
     .filter(Boolean)
     .join(' ');
 
+  const negativePrompt = [
+    adultPreset?.negativeFragment,
+    DEFAULT_ADULT_NEGATIVE_PROMPT,
+  ]
+    .filter((v): v is string => Boolean(v && v.trim()))
+    .join(', ');
+
   return {
     prompt,
     promptBase,
-    negativePrompt: DEFAULT_ADULT_NEGATIVE_PROMPT,
+    negativePrompt,
     etiqueta: request.etiqueta || 'selfie',
   };
 }
@@ -306,6 +338,7 @@ interface GalleryJob {
   image?: string;
   strength?: number;
   adultMode?: boolean;
+  adultPreset?: AdultPreset | null;
 }
 
 const galleryJobs = new Map<string, GalleryJob>();
@@ -494,6 +527,7 @@ async function runGalleryJob(job: GalleryJob): Promise<GaleriaItem> {
     scene: job.scene,
     request: job.request,
     adultMode: job.adultMode,
+    adultPreset: job.adultPreset,
   });
   const seed = gallerySeedFor(job.personajeId);
   const startedAt = Date.now();
@@ -597,6 +631,7 @@ export interface ColabVideoJob {
   image?: string;
   strength?: number;
   adultMode?: boolean;
+  adultPreset?: AdultPreset | null;
   item?: GaleriaItem;
 }
 
@@ -609,8 +644,9 @@ function buildVideoPrompt(params: {
   scene: SceneState;
   request: ReturnType<typeof parseVideoRequest>;
   adultMode?: boolean;
+  adultPreset?: AdultPreset | null;
 }): string {
-  const { character, scene, request, adultMode } = params;
+  const { character, scene, request, adultMode, adultPreset } = params;
   const name = (character.name || 'Personaje').trim() || 'Personaje';
   const desc =
     (typeof character.description === 'string' ? character.description : '')
@@ -625,6 +661,8 @@ function buildVideoPrompt(params: {
   return [
     `Video vertical de celular, realista, de ${name}. Apariencia estable: ${desc}. La misma persona de las fotos, rostro y rasgos consistentes, tonos de piel naturales.`,
     adultMode ? ADULT_MODE_MEDIA_PROMPT + '.' : '',
+    adultPreset?.promptFragment ? adultPreset.promptFragment + '.' : '',
+    adultPreset?.negativeFragment ? `Evitar: ${adultPreset.negativeFragment}.` : '',
     `Acción: ${accion}.`,
     `Encuadre: ${request.shot}.`,
     `Lugar: ${lugar}. Vestimenta: ${ropa}.`,
@@ -906,6 +944,7 @@ export interface LiveVideoSession {
   error?: string;
   lastError?: string;
   adultMode: boolean;
+  adultPreset?: AdultPreset | null;
   character: CharacterCard;
   scene: SceneState;
   style: string;
@@ -2415,6 +2454,7 @@ interface IncomingCharacter {
   /** Nota del autor: instrucciones de sesión, va al final del system prompt. */
   authorNote?: string;
   systemPrompt?: string;
+  adultPresetId?: string;
 }
 
 interface IncomingLoreEntry {
@@ -2427,6 +2467,8 @@ interface IncomingLoreEntry {
 interface ChatRequestBody {
   provider?: 'custom';
   adultMode?: boolean;
+  adultPresetId?: string;
+  adultPreset?: unknown;
   model?: string;
   customBaseUrl?: string;
   openrouterPreset?: string;
@@ -2503,7 +2545,15 @@ function buildSystemInstruction(
   const profile = resolveBodyUserProfile(body);
   const userName = getCharacterAddressName(profile, body.userPersona?.name);
   const parts: string[] = [];
-  const adultMode = body.adultMode === true;
+  const adultPreset = resolveAdultPresetFromBody({
+    adultPresetId: body.adultPresetId,
+    adultPreset: body.adultPreset,
+    character: body.character,
+  });
+  const adultMode = body.adultMode === true || Boolean(adultPreset);
+  const adultPresetDirective = adultPreset?.chatDirective
+    ? `[PRESET +18 ACTIVO — ${adultPreset.name}] ${adultPreset.chatDirective}`
+    : '';
 
   if (compactForLocalLlm) {
     parts.push(
@@ -2517,6 +2567,9 @@ function buildSystemInstruction(
     }
     if (adultMode) {
       parts.push(applyMacros(buildAdultModeDirective(), charName, userName));
+    }
+    if (adultPresetDirective) {
+      parts.push(applyMacros(adultPresetDirective, charName, userName));
     }
     if (body.character?.description?.trim()) {
       parts.push(
@@ -2553,6 +2606,9 @@ function buildSystemInstruction(
 
   if (adultMode) {
     parts.push(applyMacros(buildAdultModeDirective(), charName, userName));
+  }
+  if (adultPresetDirective) {
+    parts.push(applyMacros(adultPresetDirective, charName, userName));
   }
 
   if (body.globalSystemPrompt?.trim()) {
@@ -4061,6 +4117,8 @@ async function startServer(): Promise<void> {
         initImageBase64?: string;
         strength?: number;
         adultMode?: boolean;
+        adultPresetId?: string;
+        adultPreset?: unknown;
       };
 
       let character: CharacterCard | null = null;
@@ -4099,6 +4157,12 @@ async function startServer(): Promise<void> {
         (body.sceneState || {}) as SceneState,
         character
       );
+      const adultPreset = resolveAdultPresetFromBody({
+        adultPresetId: body.adultPresetId,
+        adultPreset: body.adultPreset,
+        character,
+      });
+      const adultMode = body.adultMode === true || Boolean(adultPreset);
       const jobId = `gjob_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
       const job: GalleryJob = {
         id: jobId,
@@ -4114,7 +4178,8 @@ async function startServer(): Promise<void> {
           normalizeImageDataUrl(body.image || body.initImageBase64) ||
           resolveAvatarImageDataUrl(character.avatar),
         strength: typeof body.strength === 'number' ? body.strength : 0.45,
-        adultMode: body.adultMode === true,
+        adultMode,
+        adultPreset,
       };
       galleryJobs.set(jobId, job);
       galleryQueue.push(jobId);
@@ -4124,7 +4189,13 @@ async function startServer(): Promise<void> {
         jobId,
         status: 'queued',
         personajeId: character.id,
-        detalle: buildGalleryPrompt({ character, scene, request: photoRequest, adultMode: body.adultMode === true }).prompt,
+        detalle: buildGalleryPrompt({
+          character,
+          scene,
+          request: photoRequest,
+          adultMode,
+          adultPreset,
+        }).prompt,
       });
     } catch (err) {
       res.status(500).json({
@@ -4451,6 +4522,8 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
         initImageBase64?: string;
         strength?: number;
         adultMode?: boolean;
+        adultPresetId?: string;
+        adultPreset?: unknown;
       };
       const char = (body.character || {}) as CharacterCard;
       if (!char.name || !char.name.trim()) {
@@ -4460,7 +4533,12 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
 
       const mode = body.mode === 'portrait' ? 'portrait' : 'scene';
       const bypassCooldown = body.bypassCooldown === true || mode === 'portrait';
-      const adultMode = body.adultMode === true;
+      const adultPreset = resolveAdultPresetFromBody({
+        adultPresetId: body.adultPresetId,
+        adultPreset: body.adultPreset,
+        character: char,
+      });
+      const adultMode = body.adultMode === true || Boolean(adultPreset);
 
       const scene = migrateSceneState(body.sceneState, char);
       if (
@@ -4493,6 +4571,7 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
         sceneState: scene,
         trigger,
         adultMode,
+        adultPreset,
       });
 
       const reqImgCfg = body.imageConfig || {};
@@ -4500,9 +4579,13 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
         reqImgCfg.stylePrompt ??
         'cinematic photo, 35mm, film grain, shallow depth of field, natural skin texture'
       ).trim();
-      const negativePrompt = (
-        reqImgCfg.negativePrompt || DEFAULT_ADULT_NEGATIVE_PROMPT
-      ).trim();
+      const negativePrompt = [
+        reqImgCfg.negativePrompt,
+        adultPreset?.negativeFragment,
+        DEFAULT_ADULT_NEGATIVE_PROMPT,
+      ]
+        .filter((v): v is string => Boolean(v && String(v).trim()))
+        .join(', ');
 
       const finalPrompt =
         mode === 'portrait'
@@ -4516,6 +4599,7 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
                   .slice(0, 220) || 'natural expressive face'
               }`,
               adultMode ? ADULT_MODE_MEDIA_PROMPT : '',
+              adultPreset?.promptFragment || '',
               'head and shoulders, looking at camera, natural expression',
             ]
               .filter(Boolean)
@@ -4701,6 +4785,7 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
       scene: session.scene,
       request,
       adultMode: session.adultMode,
+      adultPreset: session.adultPreset,
     });
     const prompt = [session.style, basePrompt, mediaRails(session.adultMode)]
       .filter(Boolean)
@@ -4845,6 +4930,8 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
         referenceImageUrl?: string;
         strength?: number;
         adultMode?: boolean;
+        adultPresetId?: string;
+        adultPreset?: unknown;
         sceneState?: Partial<SceneState>;
         mediaStyle?: string;
         promptProfile?: string;
@@ -4858,7 +4945,12 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
       }
       if (!char.name) char.name = charId;
       const scene = migrateSceneState(body.sceneState, char);
-      const adultMode = body.adultMode === true;
+      const adultPreset = resolveAdultPresetFromBody({
+        adultPresetId: body.adultPresetId,
+        adultPreset: body.adultPreset,
+        character: char,
+      });
+      const adultMode = body.adultMode === true || Boolean(adultPreset);
       const image =
         normalizeImageDataUrl(body.image || body.initImageBase64 || body.referenceImageUrl) ||
         resolveAvatarImageDataUrl(char.avatar);
@@ -4879,6 +4971,7 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
         status: 'starting',
         createdAt: Date.now(),
         adultMode,
+        adultPreset,
         character: char,
         scene,
         style,
@@ -4979,6 +5072,11 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
     res.sendFile(full);
   });
 
+  // GET /api/adult-presets — catálogo de presets +18 integrados.
+  app.get('/api/adult-presets', (_req: Request, res: Response) => {
+    res.json({ ok: true, presets: ADULT_PRESETS });
+  });
+
   // GET /api/prompt-profiles — devuelve el JSON tal cual (cacheado por mtime).
   app.get('/api/prompt-profiles', (_req: Request, res: Response) => {
     if (!fs.existsSync(PROMPT_PROFILES_FILE)) {
@@ -5069,6 +5167,8 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
       image?: string;
       strength?: number;
       adultMode?: boolean;
+      adultPresetId?: string;
+      adultPreset?: unknown;
       aspectRatio?: string;
     };
 
@@ -5085,6 +5185,12 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
         ]);
         const localTrigger: PhotoTriggerKind =
           body.trigger && allowedLocalTriggers.has(body.trigger) ? body.trigger : 'explicit';
+        const adultPreset = resolveAdultPresetFromBody({
+          adultPresetId: body.adultPresetId,
+          adultPreset: body.adultPreset,
+          character: char,
+        });
+        const adultMode = body.adultMode === true || Boolean(adultPreset);
         const style = resolveMediaStyle({
           profileId: body.promptProfile,
           mediaStyle: body.mediaStyle,
@@ -5097,7 +5203,8 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
             character: char,
             sceneState: scene,
             trigger: localTrigger,
-            adultMode: body.adultMode === true,
+            adultMode,
+            adultPreset,
           });
           subject = built.prompt;
           caption = built.caption || '';
@@ -5119,8 +5226,11 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
         const finalPrompt = [
           style,
           subject,
-          body.adultMode === true ? ADULT_MODE_MEDIA_PROMPT : '',
-          mediaRails(body.adultMode === true),
+          adultMode ? ADULT_MODE_MEDIA_PROMPT : '',
+          adultPreset?.promptFragment && !subject.includes(adultPreset.promptFragment)
+            ? adultPreset.promptFragment
+            : '',
+          mediaRails(adultMode),
         ]
           .filter(Boolean)
           .join(', ');
@@ -5135,11 +5245,17 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
         const width = isPortrait ? 512 : 512;
         const height = isPortrait ? 512 : 640;
         const startedAt = Date.now();
+        const negativePrompt = [
+          body.imageConfig?.negativePrompt,
+          adultPreset?.negativeFragment,
+          DEFAULT_ADULT_NEGATIVE_PROMPT,
+        ]
+          .filter((v): v is string => Boolean(v && String(v).trim()))
+          .join(', ');
         // Cadena Colab GPU → sd-turbo local (misma que usa la galería).
         const generated = await generateImageWithFallback({
           prompt: finalPrompt,
-          negativePrompt:
-            body.imageConfig?.negativePrompt || DEFAULT_ADULT_NEGATIVE_PROMPT,
+          negativePrompt,
           width,
           height,
           steps: 6,
@@ -5174,8 +5290,7 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
               personajeId: char.id,
               prompt: finalPrompt,
               promptBase: subject,
-              negativePrompt:
-                body.imageConfig?.negativePrompt || DEFAULT_ADULT_NEGATIVE_PROMPT,
+              negativePrompt,
               archivo: path.relative(DATA_DIR, gtarget),
               url: `/api/galeria/file/${encodeURIComponent(slug)}/${encodeURIComponent(gfile)}`,
               width: generated.width,
@@ -5256,6 +5371,8 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
         referenceImageUrl?: string;
         strength?: number;
         adultMode?: boolean;
+        adultPresetId?: string;
+        adultPreset?: unknown;
         duration?: number;
         resolution?: string;
         aspectRatio?: string;
@@ -5268,7 +5385,12 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
         res.status(400).json({ ok: false, error: 'Falta el personaje para generar el video.' });
         return;
       }
-      const adultMode = body.adultMode === true;
+      const adultPreset = resolveAdultPresetFromBody({
+        adultPresetId: body.adultPresetId,
+        adultPreset: body.adultPreset,
+        character: char,
+      });
+      const adultMode = body.adultMode === true || Boolean(adultPreset);
       const scene = migrateSceneState(body.sceneState, char);
       const request = parseVideoRequest(body.mensajeUsuario || body.prompt || '');
       const style = resolveMediaStyle({
@@ -5281,6 +5403,7 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
         scene,
         request,
         adultMode,
+        adultPreset,
       });
       const prompt = [style, basePrompt, mediaRails(adultMode)]
         .filter(Boolean)
@@ -5381,6 +5504,7 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
         image: initImage,
         strength,
         adultMode,
+        adultPreset,
       };
       colabVideoJobs.set(jobId, job);
       colabVideoQueue.push(jobId);
@@ -6772,6 +6896,7 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
       buildMode: IS_PROD ? 'production' : 'development',
       buildTag: 'broadcast-v2',
       lanUrls: getLanUrls(),
+      adultPresets: ADULT_PRESETS,
       ...studioConfig,
       studioConfig,
     });

@@ -351,10 +351,18 @@ async function postGenerate(
 export interface ColabImageParams {
   prompt: string;
   negativePrompt?: string;
+  /** Preset +18 opcional: sus fragmentos se suman al prompt/negativo. */
+  adultPreset?: { promptFragment?: string; negativeFragment?: string } | null;
   width?: number;
   height?: number;
   steps?: number;
   seed?: number;
+  /** CFG / guidance scale (opcional; la API vieja lo ignora o lo rechaza y se reintenta). */
+  cfg?: number;
+  /** Sampler (ej. DPM++ 2M Karras). Opcional. */
+  sampler?: string;
+  /** Id de HuggingFace o alias del modelo. Opcional. */
+  model?: string;
   /** Imagen de perfil / referencia para img2img (data URL base64 o URL). */
   image?: string;
   /** Fuerza de img2img (0-1). Recomendado 0.35-0.55 para partir del avatar. */
@@ -363,37 +371,75 @@ export interface ColabImageParams {
 }
 
 export async function colabGenerateImage(params: ColabImageParams): Promise<ColabBinaryResult> {
+  const negative = [
+    params.negativePrompt?.trim(),
+    params.adultPreset?.negativeFragment?.trim(),
+  ]
+    .filter(Boolean)
+    .join(', ');
   const prompt = [
     (params.prompt || '').trim(),
-    params.negativePrompt ? `Evitar: ${params.negativePrompt.trim()}.` : '',
+    params.adultPreset?.promptFragment?.trim() || '',
+    negative ? `Evitar: ${negative}.` : '',
   ]
     .filter(Boolean)
     .join(' ');
   if (!prompt) throw new ColabMediaError('Prompt de imagen vacío.');
   const width = Number(params.width) || 640;
   const height = Number(params.height) || 832;
-  return postGenerate(
-    '/image',
-    'image',
-    {
-      prompt,
-      width,
-      height,
-      steps: Math.min(8, Math.max(4, Number(params.steps) || 4)),
-      seed: Number.isFinite(params.seed) ? params.seed : undefined,
-      ...(params.image ? { image: params.image } : {}),
-      ...(typeof params.strength === 'number' && Number.isFinite(params.strength)
-        ? { strength: Math.min(0.95, Math.max(0.05, params.strength)) }
-        : {}),
-    },
-    Number(params.timeoutMs) || 180_000
-  );
+  const baseBody: Record<string, unknown> = {
+    prompt,
+    ...(negative ? { negativePrompt: negative } : {}),
+    width,
+    height,
+    steps: Math.max(1, Math.min(80, Math.round(Number(params.steps) || 6))),
+    seed: Number.isFinite(params.seed) ? params.seed : undefined,
+    ...(params.image ? { image: params.image } : {}),
+    ...(typeof params.strength === 'number' && Number.isFinite(params.strength)
+      ? { strength: Math.min(0.95, Math.max(0.05, params.strength)) }
+      : {}),
+  };
+  const optionalBody: Record<string, unknown> = {};
+  if (typeof params.cfg === 'number' && Number.isFinite(params.cfg)) {
+    optionalBody.cfg = Math.min(20, Math.max(1, params.cfg));
+  }
+  if (typeof params.sampler === 'string' && params.sampler.trim()) {
+    optionalBody.sampler = params.sampler.trim();
+  }
+  if (typeof params.model === 'string' && params.model.trim()) {
+    optionalBody.model = params.model.trim();
+  }
+  const timeoutMs = Number(params.timeoutMs) || 180_000;
+  if (Object.keys(optionalBody).length === 0) {
+    return postGenerate('/image', 'image', baseBody, timeoutMs);
+  }
+  try {
+    return await postGenerate('/image', 'image', { ...baseBody, ...optionalBody }, timeoutMs);
+  } catch (err) {
+    // Compatibilidad: si la API de Colab no soporta model/cfg/sampler
+    // (400/404/422/500/501), reintentamos una vez sin esos campos opcionales.
+    const status = err instanceof ColabMediaError ? err.status : undefined;
+    const retriable =
+      status === undefined ||
+      [400, 404, 422, 500, 501].includes(status) ||
+      /model|sampler|cfg|guidance|unexpected|extra/i.test(String(err));
+    if (!retriable) throw err;
+    colabLogOnce(
+      'image-optional-retry',
+      `El Colab rechazó cfg/sampler/model (${err instanceof Error ? err.message : String(err)}); reintento sin campos opcionales.`
+    );
+    return postGenerate('/image', 'image', baseBody, timeoutMs);
+  }
 }
 
 /* -------------------------------- Video ------------------------------ */
 
 export interface ColabVideoParams {
   prompt: string;
+  /** Negative prompt opcional (se envía si la API lo soporta). */
+  negativePrompt?: string;
+  /** Preset +18 opcional: su fragmento se suma al prompt de video. */
+  adultPreset?: { promptFragment?: string; negativeFragment?: string } | null;
   frames?: number;
   fps?: number;
   width?: number;
@@ -406,24 +452,37 @@ export interface ColabVideoParams {
 }
 
 export async function colabGenerateVideo(params: ColabVideoParams): Promise<ColabBinaryResult> {
-  const prompt = (params.prompt || '').trim();
+  const prompt = [
+    (params.prompt || '').trim(),
+    params.adultPreset?.promptFragment?.trim() || '',
+    params.adultPreset?.negativeFragment?.trim()
+      ? `Evitar: ${params.adultPreset.negativeFragment.trim()}.`
+      : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
   if (!prompt) throw new ColabMediaError('Prompt de video vacío.');
-  return postGenerate(
-    '/video',
-    'video',
-    {
-      prompt,
-      frames: Math.min(49, Math.max(16, Number(params.frames) || 49)),
-      fps: Math.min(24, Math.max(8, Number(params.fps) || 16)),
-      width: Number(params.width) || 480,
-      height: Number(params.height) || 832,
-      ...(params.image ? { image: params.image } : {}),
-      ...(typeof params.strength === 'number' && Number.isFinite(params.strength)
-        ? { strength: Math.min(0.95, Math.max(0.05, params.strength)) }
-        : {}),
-    },
-    Number(params.timeoutMs) || 300_000
-  );
+  const videoBody: Record<string, unknown> = {
+    prompt,
+    frames: Math.min(49, Math.max(16, Number(params.frames) || 49)),
+    fps: Math.min(24, Math.max(8, Number(params.fps) || 16)),
+    width: Number(params.width) || 480,
+    height: Number(params.height) || 832,
+    ...(params.image ? { image: params.image } : {}),
+    ...(typeof params.strength === 'number' && Number.isFinite(params.strength)
+      ? { strength: Math.min(0.95, Math.max(0.05, params.strength)) }
+      : {}),
+  };
+  const negative = (params.negativePrompt || '').trim();
+  const timeoutMs = Number(params.timeoutMs) || 300_000;
+  if (!negative) return postGenerate('/video', 'video', videoBody, timeoutMs);
+  try {
+    return await postGenerate('/video', 'video', { ...videoBody, negativePrompt: negative }, timeoutMs);
+  } catch (err) {
+    const status = err instanceof ColabMediaError ? err.status : undefined;
+    if (status !== undefined && ![400, 404, 422, 500, 501].includes(status)) throw err;
+    return postGenerate('/video', 'video', videoBody, timeoutMs);
+  }
 }
 
 /* ------------------------- Estado legible ---------------------------- */

@@ -45,6 +45,12 @@ export interface CharacterCard {
   voiceSpeed: number;
   voiceExaggeration: number;
   voiceCfgWeight: number;
+  /** Id del preset de contenido adulto +18 activo para este personaje. */
+  adultPresetId?: string;
+  /** Prefijo SD fijo de apariencia del personaje (cabello, ojos, cuerpo, ropa base, LoRA). */
+  characterPromptPrefix?: string;
+  /** Negative prompt específico del personaje (se combina con el global). */
+  negativePrompt?: string;
 }
 
 export interface UserPersona {
@@ -89,6 +95,45 @@ export type ChatMediaMode = 'off' | 'image' | 'video' | 'both';
  * sd-turbo, Colab y 'legacy' siguen existiendo.
  */
 export type MediaProvider = 'legacy' | 'local' | 'colab' | 'local-slideshow';
+
+export type AdultPresetCategory = 'realista' | 'cinematico' | 'intimo' | 'glamour';
+export type AdultPresetScene =
+  | 'dormitorio'
+  | 'playa'
+  | 'lluvia'
+  | 'gimnasio'
+  | 'ducha'
+  | 'cocina'
+  | 'balcon'
+  | 'hotel'
+  | 'estudio'
+  | 'piscina'
+  | 'oficina';
+export type AdultPresetIntensity = 'sugerente' | 'sensual' | 'explicito';
+export type AdultPresetFraming = 'retrato' | 'selfie' | 'cuerpo-entero' | 'plano-medio';
+
+/** Preset de contenido adulto +18 aplicable a chat, imagen, video y vivo. */
+export interface AdultPreset {
+  id: string;
+  name: string;
+  description: string;
+  /** Categoría de estilo visual. */
+  category: AdultPresetCategory;
+  /** Escena / locación sugerida. */
+  scene: AdultPresetScene;
+  intensity: AdultPresetIntensity;
+  framing: AdultPresetFraming;
+  outfit: string;
+  /** Fragmento en inglés que se inyecta en prompts de imagen/video. */
+  promptFragment: string;
+  /** Fragmento negativo para motores de imagen. */
+  negativeFragment: string;
+  /** Directiva en español para el system prompt del chat. */
+  chatDirective: string;
+  icon: string;
+  color: string;
+  isBuiltin: boolean;
+}
 
 export interface PromptProfile {
   id: string;
@@ -267,6 +312,14 @@ export interface ImageGenConfig {
   samplerName: string;
   stylePrompt: string;
   negativePrompt: string;
+  /** Plantilla editable para que el LLM convierta el contexto del chat en prompt SD. */
+  sdPromptTemplate: string;
+  /** Prefijo común que se antepone a cada prompt generado. Soporta {prompt}. */
+  commonPromptPrefix: string;
+  /** Preset de modelo de imagen (sdxl-realistic, pony-anime, illustrious, sd-turbo, custom). */
+  modelPreset: string;
+  /** Id de HuggingFace o alias que se envía al motor; vacío = default del preset. */
+  model: string;
 }
 
 export interface SavedChatMotorPreset {
@@ -332,6 +385,8 @@ export interface ServerConfigInfo {
   buildTag?: string;
   lanUrls?: string[];
   studioConfig?: unknown;
+  /** Presets +18 disponibles (informativo para la UI). */
+  adultPresets?: AdultPreset[];
 }
 
 export interface ModelValidationResult {

@@ -320,6 +320,16 @@ export function normalizeCharacterCard(
       typeof data.voiceExaggeration === 'number' ? data.voiceExaggeration : 0.5,
     voiceCfgWeight:
       typeof data.voiceCfgWeight === 'number' ? data.voiceCfgWeight : 0.5,
+    adultPresetId:
+      typeof data.adultPresetId === 'string' && data.adultPresetId.trim()
+        ? data.adultPresetId.trim()
+        : undefined,
+    characterPromptPrefix:
+      typeof data.characterPromptPrefix === 'string'
+        ? data.characterPromptPrefix
+        : undefined,
+    negativePrompt:
+      typeof data.negativePrompt === 'string' ? data.negativePrompt : undefined,
   };
 }
 

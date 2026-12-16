@@ -41,6 +41,14 @@ import {
 } from '../data/presets';
 import { synthesizeSpeechAudio } from '../utils/tavernHelpers';
 import {
+  IMAGE_MODEL_PRESETS,
+  SD_PARAMETER_GUIDE,
+  SD_SAMPLERS,
+  getSdModelPreset,
+  presetConfigPatch,
+} from '../data/sdPresets';
+import { AdultPresetPicker } from './AdultPresetPicker';
+import {
   DEFAULT_OPENROUTER_MODEL,
   isOpenRouterEndpoint,
   normalizeChatBaseUrl,
@@ -68,6 +76,8 @@ interface SettingsViewProps {
   onAutodetectModel?: (overrideBaseUrl?: string) => Promise<AutodetectChatResponse>;
   promptProfiles?: PromptProfilesFile | null;
   onSelectPromptProfile?: (profileId: string) => void;
+  onSelectAdultPreset?: (presetId: string | null) => void;
+  adultPresetNotice?: string | null;
   mediaStatus?: MediaProviderStatus | null;
   onRefreshMediaStatus?: () => void;
 }
@@ -92,6 +102,8 @@ export function SettingsView({
   onAutodetectModel,
   promptProfiles = null,
   onSelectPromptProfile,
+  onSelectAdultPreset,
+  adultPresetNotice = null,
   mediaStatus = null,
   onRefreshMediaStatus,
 }: SettingsViewProps) {
@@ -1303,9 +1315,61 @@ export function SettingsView({
             Imagen por GPU Colab o SD-Turbo local (sin costo).
           </div>
 
+          {/* Selector de modelo + parámetros SD */}
+          <div className="rounded-xl border border-[#3b1a22] bg-[#130c0f] p-3 sm:p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-[#f7e9ec]">
+                Modelo de imagen (SDXL / Pony / Illustrious / SD-Turbo)
+              </div>
+              <span className="text-[11px] text-[#b98b96]">
+                CFG, pasos y sampler se aplican de verdad al pipeline
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-[#e9cfd5] mb-1">
+                  Preset de modelo
+                </label>
+                <select
+                  value={imageConfig.modelPreset || 'sdxl-realistic'}
+                  onChange={(e) =>
+                    onChangeImageConfig(
+                      presetConfigPatch(e.target.value as Parameters<typeof presetConfigPatch>[0])
+                    )
+                  }
+                  className="w-full min-h-[44px] rounded-lg bg-[#090607] border border-[#3b1a22] px-3 py-2 text-sm text-[#f7e9ec] focus:outline-none focus:border-[#e11d48]"
+                >
+                  {IMAGE_MODEL_PRESETS.map((preset) => (
+                    <option key={preset.id} value={preset.id}>
+                      {preset.label}
+                    </option>
+                  ))}
+                </select>
+                <p className="mt-1 text-[11px] text-[#b98b96]">
+                  {getSdModelPreset(imageConfig.modelPreset).description}
+                </p>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#e9cfd5] mb-1">
+                  Id de modelo (HuggingFace o alias)
+                </label>
+                <input
+                  type="text"
+                  value={imageConfig.model}
+                  onChange={(e) => onChangeImageConfig({ model: e.target.value })}
+                  placeholder={getSdModelPreset(imageConfig.modelPreset).model || 'usuario/repo-modelo'}
+                  className="w-full min-h-[44px] rounded-lg bg-[#090607] border border-[#3b1a22] px-3 py-2 text-xs font-mono-tabular text-[#f7e9ec] placeholder:text-[#7d6a70] focus:outline-none focus:border-[#e11d48]"
+                />
+                <p className="mt-1 text-[11px] text-[#b98b96]">
+                  Si la API de Colab no soporta el campo, se reintenta sin él y sigue con el modelo cargado.
+                </p>
+              </div>
+            </div>
+          </div>
+
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
             <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">
+              <label className="block text-xs font-medium text-[#e9cfd5] mb-1">
                 Ancho
               </label>
               <input
@@ -1317,11 +1381,11 @@ export function SettingsView({
                 onChange={(e) =>
                   onChangeImageConfig({ width: Number(e.target.value) || 832 })
                 }
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-2.5 py-1.5 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
+                className="w-full rounded-lg bg-[#090607] border border-[#3b1a22] px-2.5 py-1.5 text-sm font-mono-tabular text-[#f7e9ec] focus:outline-none focus:border-[#e11d48]"
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">
+              <label className="block text-xs font-medium text-[#e9cfd5] mb-1">
                 Alto
               </label>
               <input
@@ -1333,30 +1397,32 @@ export function SettingsView({
                 onChange={(e) =>
                   onChangeImageConfig({ height: Number(e.target.value) || 1216 })
                 }
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-2.5 py-1.5 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
+                className="w-full rounded-lg bg-[#090607] border border-[#3b1a22] px-2.5 py-1.5 text-sm font-mono-tabular text-[#f7e9ec] focus:outline-none focus:border-[#e11d48]"
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">
-                Steps
+              <label className="block text-xs font-medium text-[#e9cfd5] mb-1">
+                Steps ({getSdModelPreset(imageConfig.modelPreset).stepsHint})
               </label>
               <input
                 type="number"
-                min={4}
+                min={1}
                 max={80}
                 value={imageConfig.steps}
                 onChange={(e) =>
-                  onChangeImageConfig({ steps: Number(e.target.value) || 28 })
+                  onChangeImageConfig({
+                    steps: Math.max(1, Math.min(80, Number(e.target.value) || 25)),
+                  })
                 }
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-2.5 py-1.5 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
+                className="w-full rounded-lg bg-[#090607] border border-[#3b1a22] px-2.5 py-1.5 text-sm font-mono-tabular text-[#f7e9ec] focus:outline-none focus:border-[#e11d48]"
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">
-                CFG Scale
+              <label className="block text-xs font-medium text-[#e9cfd5] mb-1">
+                CFG ({getSdModelPreset(imageConfig.modelPreset).cfgHint})
               </label>
               <input
-                type="number"
+                type="range"
                 min={1}
                 max={20}
                 step={0.5}
@@ -1364,29 +1430,136 @@ export function SettingsView({
                 onChange={(e) =>
                   onChangeImageConfig({ cfgScale: Number(e.target.value) || 6 })
                 }
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-2.5 py-1.5 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
+                className="w-full accent-[#e11d48]"
+                aria-label="CFG Scale"
+              />
+              <input
+                type="number"
+                min={1}
+                max={20}
+                step={0.5}
+                value={imageConfig.cfgScale}
+                onChange={(e) =>
+                  onChangeImageConfig({
+                    cfgScale: Math.max(1, Math.min(20, Number(e.target.value) || 6)),
+                  })
+                }
+                className="mt-1 w-full rounded-lg bg-[#090607] border border-[#3b1a22] px-2.5 py-1.5 text-sm font-mono-tabular text-[#f7e9ec] focus:outline-none focus:border-[#e11d48]"
               />
             </div>
             <div className="col-span-2 sm:col-span-1">
-              <label className="block text-xs font-medium text-slate-300 mb-1">
+              <label className="block text-xs font-medium text-[#e9cfd5] mb-1">
                 Sampler
               </label>
+              <select
+                value={
+                  (SD_SAMPLERS as readonly string[]).includes(imageConfig.samplerName)
+                    ? imageConfig.samplerName
+                    : '__custom'
+                }
+                onChange={(e) => {
+                  if (e.target.value !== '__custom') {
+                    onChangeImageConfig({ samplerName: e.target.value });
+                  }
+                }}
+                className="w-full min-h-[44px] rounded-lg bg-[#090607] border border-[#3b1a22] px-2.5 py-2 text-xs text-[#f7e9ec] focus:outline-none focus:border-[#e11d48]"
+              >
+                {SD_SAMPLERS.map((sampler) => (
+                  <option key={sampler} value={sampler}>
+                    {sampler}
+                  </option>
+                ))}
+                {!(SD_SAMPLERS as readonly string[]).includes(imageConfig.samplerName) && (
+                  <option value="__custom">{imageConfig.samplerName || 'Personalizado'}</option>
+                )}
+              </select>
               <input
                 type="text"
                 value={imageConfig.samplerName}
-                onChange={(e) =>
-                  onChangeImageConfig({ samplerName: e.target.value })
-                }
+                onChange={(e) => onChangeImageConfig({ samplerName: e.target.value })}
                 placeholder="DPM++ 2M Karras"
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-2.5 py-1.5 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
+                className="mt-1 w-full rounded-lg bg-[#090607] border border-[#3b1a22] px-2.5 py-1.5 text-xs font-mono-tabular text-[#f7e9ec] placeholder:text-[#7d6a70] focus:outline-none focus:border-[#e11d48]"
               />
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="rounded-xl border border-[#3b1a22] bg-[#130c0f] p-3 sm:p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-[#f7e9ec]">
+                Control del prompt (SD)
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  onChangeImageConfig({
+                    ...DEFAULT_IMAGE_GEN_CONFIG,
+                    endpointUrl: imageConfig.endpointUrl,
+                  })
+                }
+                className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg border border-[#e11d48]/50 bg-[#e11d48]/10 text-[#fda4af] hover:bg-[#e11d48]/20 cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Restaurar defaults</span>
+              </button>
+            </div>
+
             <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                Style (se suma al prompt)
+              <label className="block text-xs font-medium text-[#e9cfd5] mb-1.5">
+                Plantilla de prompt LLM → SD (editable)
+              </label>
+              <textarea
+                rows={4}
+                value={imageConfig.sdPromptTemplate}
+                onChange={(e) =>
+                  onChangeImageConfig({ sdPromptTemplate: e.target.value })
+                }
+                className="w-full rounded-lg bg-[#090607] border border-[#3b1a22] px-3 py-2 text-xs text-[#f7e9ec] focus:outline-none focus:border-[#e11d48]"
+              />
+              <p className="mt-1 text-[11px] text-[#b98b96]">
+                Se usa para convertir el contexto del chat (pose, expresión, lugar) en prompt SD.
+                Si el LLM falla o no hay contexto, se usa el prompt built-in del personaje.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-[#e9cfd5] mb-1.5">
+                  Common Prompt Prefix (usa {'{prompt}'} para insertar la escena)
+                </label>
+                <textarea
+                  rows={3}
+                  value={imageConfig.commonPromptPrefix}
+                  onChange={(e) =>
+                    onChangeImageConfig({ commonPromptPrefix: e.target.value })
+                  }
+                  placeholder="photorealistic, detailed skin, cinematic lighting, {prompt}"
+                  className="w-full rounded-lg bg-[#090607] border border-[#3b1a22] px-3 py-2 text-xs font-mono-tabular text-[#f7e9ec] placeholder:text-[#7d6a70] focus:outline-none focus:border-[#e11d48]"
+                />
+                <p className="mt-1 text-[11px] text-[#b98b96]">
+                  Se antepone a CADA prompt generado. Sin {'{prompt}'} se agrega antes de la escena.
+                </p>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#e9cfd5] mb-1.5">
+                  Negative Prompt global
+                </label>
+                <textarea
+                  rows={3}
+                  value={imageConfig.negativePrompt}
+                  onChange={(e) =>
+                    onChangeImageConfig({ negativePrompt: e.target.value })
+                  }
+                  className="w-full rounded-lg bg-[#090607] border border-[#3b1a22] px-3 py-2 text-xs font-mono-tabular text-[#f7e9ec] focus:outline-none focus:border-[#e11d48]"
+                />
+                <p className="mt-1 text-[11px] text-[#b98b96]">
+                  Se combina con el negative del personaje, el preset +18 y el negativo adulto base.
+                </p>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-[#e9cfd5] mb-1.5">
+                Style (se suma al prompt; legacy)
               </label>
               <textarea
                 rows={2}
@@ -1394,22 +1567,38 @@ export function SettingsView({
                 onChange={(e) =>
                   onChangeImageConfig({ stylePrompt: e.target.value })
                 }
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
+                className="w-full rounded-lg bg-[#090607] border border-[#3b1a22] px-3 py-2 text-xs font-mono-tabular text-[#f7e9ec] focus:outline-none focus:border-[#e11d48]"
               />
             </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                Negative Prompt
-              </label>
-              <textarea
-                rows={2}
-                value={imageConfig.negativePrompt}
-                onChange={(e) =>
-                  onChangeImageConfig({ negativePrompt: e.target.value })
-                }
-                className="w-full rounded-lg bg-[#0d1117] border border-slate-700/80 px-3 py-2 text-xs font-mono-tabular text-slate-100 focus:outline-none focus:border-violet-400"
-              />
+
+            <div className="overflow-x-auto rounded-lg border border-[#3b1a22]">
+              <table className="w-full text-[11px] text-[#e9cfd5]">
+                <thead className="bg-[#1a0d12] text-[#fda4af]">
+                  <tr>
+                    <th className="text-left px-2.5 py-1.5 font-medium">Modelo</th>
+                    <th className="text-left px-2.5 py-1.5 font-medium">CFG</th>
+                    <th className="text-left px-2.5 py-1.5 font-medium">Steps</th>
+                    <th className="text-left px-2.5 py-1.5 font-medium">Sampler</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {SD_PARAMETER_GUIDE.map((row) => (
+                    <tr key={row.model} className="border-t border-[#2a141a]">
+                      <td className="px-2.5 py-1.5">{row.model}</td>
+                      <td className="px-2.5 py-1.5">{row.cfg}</td>
+                      <td className="px-2.5 py-1.5">{row.steps}</td>
+                      <td className="px-2.5 py-1.5">{row.sampler}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
+            <p className="text-[11px] text-[#b98b96]">
+              Rangos recomendados: CFG 5-7 SDXL, 1 turbo/lightning, 6-8 Pony; pasos 20-30 (4-8 en turbo);
+              samplers DPM++ 2M Karras, DPM++ SDE Karras, Euler a o Euler. En el chat:
+              <span className="font-mono"> /sd &lt;prompt&gt;</span> y
+              <span className="font-mono"> /sd raw_last</span>.
+            </p>
           </div>
         </section>
 
@@ -1482,6 +1671,43 @@ export function SettingsView({
               </div>
             );
           })()}
+        </section>
+
+        {/* Presets +18 / Contenido adulto */}
+        <section className="rounded-xl border border-[#7f1d1d]/70 bg-[#130c0f] p-4 sm:p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-semibold text-[#f7e9ec]">
+              <span className="text-base leading-none">🔥</span>
+              <span>Presets +18 / Contenido adulto</span>
+            </div>
+            <span className="px-2 py-0.5 rounded-full border border-[#e11d48]/60 bg-[#1f0c12] text-[10px] font-bold text-[#fda4af]">
+              Solo adultos 18+
+            </span>
+          </div>
+
+          <p className="text-[11px] leading-relaxed text-[#b99aa1]">
+            Elegí un preset de estilo, escena e intensidad para{' '}
+            <strong className="text-[#f7e9ec]">{activeCharacter.name}</strong>. Se guarda por personaje
+            y se aplica de verdad al system prompt del chat, a los prompts de imagen/video y al stream
+            en vivo. Si el Modo adulto +18 está apagado, se activa automáticamente al elegir un preset.
+          </p>
+
+          {adultPresetNotice && (
+            <div className="rounded-lg border border-[#e11d48]/60 bg-[#1b0a10] px-3 py-2 text-[11px] text-[#fecdd3]">
+              {adultPresetNotice}
+            </div>
+          )}
+
+          {onSelectAdultPreset ? (
+            <AdultPresetPicker
+              selectedId={activeCharacter.adultPresetId || null}
+              onSelect={onSelectAdultPreset}
+            />
+          ) : (
+            <p className="text-[11px] text-amber-300">
+              No se pudo conectar el selector de presets con el personaje activo.
+            </p>
+          )}
         </section>
 
         {/* Estado de medios local / Colab */}

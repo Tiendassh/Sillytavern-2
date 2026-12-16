@@ -33,6 +33,8 @@ import {
   mergeMotorPresetCollection,
   PRESET_CHARACTERS,
 } from './data/presets';
+import { getAdultPresetById } from './data/adultPresets';
+import { normalizeImageGenConfig } from './data/sdPresets';
 import { Avatar } from './components/Avatar';
 import { ChatView } from './components/ChatView';
 import { CharacterEditorView } from './components/CharacterEditorView';
@@ -201,10 +203,12 @@ export default function App() {
       adultMode: stored.adultMode === true,
     };
   });
-  const [imageConfig, setImageConfig] = useState<ImageGenConfig>(() => ({
-    ...DEFAULT_IMAGE_GEN_CONFIG,
-    ...readStored(STORAGE_KEYS.imageConfig, DEFAULT_IMAGE_GEN_CONFIG),
-  }));
+  const [imageConfig, setImageConfig] = useState<ImageGenConfig>(() =>
+    normalizeImageGenConfig({
+      ...DEFAULT_IMAGE_GEN_CONFIG,
+      ...readStored(STORAGE_KEYS.imageConfig, DEFAULT_IMAGE_GEN_CONFIG),
+    })
+  );
   const [motorPresets, setMotorPresets] = useState<MotorPresetCollection>(() =>
     mergeMotorPresetCollection(
       readStored(STORAGE_KEYS.motorPresets, DEFAULT_MOTOR_PRESET_COLLECTION)
@@ -227,6 +231,7 @@ export default function App() {
   const [mediaJobLabel, setMediaJobLabel] = useState<string | null>(null);
   const [mediaJobElapsed, setMediaJobElapsed] = useState(0);
   const [promptProfiles, setPromptProfiles] = useState<PromptProfilesFile | null>(null);
+  const [adultPresetNotice, setAdultPresetNotice] = useState<string | null>(null);
   const [mediaStatus, setMediaStatus] = useState<MediaProviderStatus | null>(null);
   const [autodetectingModel, setAutodetectingModel] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
@@ -462,16 +467,18 @@ export default function App() {
           }
 
           if (savedImage || configData?.defaultImageEndpointUrl) {
-            setImageConfig((prev) => ({
-              ...DEFAULT_IMAGE_GEN_CONFIG,
-              ...prev,
-              ...(savedImage || {}),
-              endpointUrl:
-                savedImage?.endpointUrl?.trim() ||
-                prev.endpointUrl.trim() ||
-                configData?.defaultImageEndpointUrl ||
-                '',
-            }));
+            setImageConfig((prev) =>
+              normalizeImageGenConfig({
+                ...DEFAULT_IMAGE_GEN_CONFIG,
+                ...prev,
+                ...(savedImage || {}),
+                endpointUrl:
+                  savedImage?.endpointUrl?.trim() ||
+                  prev.endpointUrl.trim() ||
+                  configData?.defaultImageEndpointUrl ||
+                  '',
+              })
+            );
           }
 
           let hydratedStudio: OllamaStudioConfig | null = null;
@@ -1013,6 +1020,7 @@ export default function App() {
           customBaseUrl,
           allowFallback: false,
           adultMode: effectiveChat.adultMode === true,
+          adultPresetId: char.adultPresetId || undefined,
           openrouterPreset: effectiveChat.openrouterPreset,
           temperature: modelParams?.temperature ?? effectiveChat.temperature,
           maxTokens: modelParams?.max_tokens ?? effectiveChat.maxTokens,
@@ -1221,6 +1229,7 @@ export default function App() {
                   promptProfile: effectiveChat.promptProfile,
                   mediaStyle: autoProfile?.mediaStyle,
                   adultMode: effectiveChat.adultMode === true,
+                  adultPresetId: char.adultPresetId || undefined,
                   image: avatarDataUrl,
                   strength: 0.45,
                 }),
@@ -1268,6 +1277,7 @@ export default function App() {
                 imageConfig: effectiveImage,
                 promptProfile: effectiveChat.promptProfile,
                 adultMode: effectiveChat.adultMode === true,
+                adultPresetId: char.adultPresetId || undefined,
                 image: avatarDataUrl,
                 strength: 0.45,
               }),
@@ -1338,6 +1348,7 @@ export default function App() {
       const currentScene = sceneStates[char.id]
         ? migrateSceneState(sceneStates[char.id], char)
         : createDefaultSceneState(char);
+      const { image: effectiveImage } = resolveMotorsForCharacter(char);
       const placeholderId = `msg-photo-pending-${Date.now().toString(36)}`;
       const placeholder: ChatMessage = {
         id: placeholderId,
@@ -1370,6 +1381,8 @@ export default function App() {
             mensajeUsuario: text,
             etiqueta: parsed.etiqueta,
             adultMode: chatConfig.adultMode === true,
+            adultPresetId: char.adultPresetId || undefined,
+            imageConfig: effectiveImage,
             image: avatarDataUrl,
             strength: 0.45,
           }),
@@ -1439,7 +1452,7 @@ export default function App() {
         );
       }
     },
-    [sceneStates, updateSessionMessages, handleSaveSceneState]
+    [sceneStates, updateSessionMessages, handleSaveSceneState, resolveMotorsForCharacter, chatConfig]
   );
 
   // Pedido de video corto escrito en el chat (ES/EN). Primero el Colab:
@@ -1487,6 +1500,7 @@ export default function App() {
             mensajeId: placeholderId,
             mediaProvider: "colab",
             adultMode: chatConfig.adultMode === true,
+            adultPresetId: char.adultPresetId || undefined,
             image: avatarDataUrl,
             strength: 0.45,
           }),
@@ -1654,9 +1668,22 @@ export default function App() {
               promptProfile: chatConfig.promptProfile,
               mediaStyle: activeProfile?.mediaStyle,
               adultMode: chatConfig.adultMode === true,
+              adultPresetId: char.adultPresetId || undefined,
               image: avatarDataUrl,
               strength: mode === 'portrait' ? 0.38 : 0.45,
               aspectRatio: mode === 'portrait' ? '1:1' : '3:4',
+              chatContext: currentMessages
+                .filter((m) => (m.swipes[m.swipeIndex] ?? '').trim().length > 0 && m.type !== 'photo' && m.type !== 'video')
+                .slice(-8)
+                .map((m) => ({
+                  role: m.role,
+                  content: (m.swipes[m.swipeIndex] ?? '').trim(),
+                })),
+              chatConfig: {
+                customBaseUrl: chatConfig.customBaseUrl,
+                customModel: chatConfig.customModel,
+                openrouterPreset: chatConfig.openrouterPreset,
+              },
             }),
           }
         );
@@ -1779,6 +1806,35 @@ export default function App() {
     [promptProfiles]
   );
 
+  const handleSelectAdultPreset = useCallback(
+    (presetId: string | null) => {
+      const preset = presetId ? getAdultPresetById(presetId) : null;
+      setCharacters((prev) =>
+        prev.map((c) =>
+          c.id === activeCharacter.id
+            ? { ...c, adultPresetId: preset?.id }
+            : c
+        )
+      );
+      if (!preset) {
+        setAdultPresetNotice(null);
+        return;
+      }
+      const wasAdult = chatConfig.adultMode === true;
+      if (!wasAdult) {
+        setChatConfig((prev) => ({ ...prev, adultMode: true }));
+        setAdultPresetNotice(
+          `Preset "${preset.name}" activado. Se encendió automáticamente el Modo adulto +18.`
+        );
+      } else {
+        setAdultPresetNotice(
+          `Preset "${preset.name}" activado para ${activeCharacter.name}. Se aplica a chat, foto, video y vivo.`
+        );
+      }
+    },
+    [activeCharacter.id, activeCharacter.name, chatConfig.adultMode]
+  );
+
   const appendMediaMessage = useCallback(
     (
       charId: string,
@@ -1895,6 +1951,7 @@ export default function App() {
             imageConfig: effectiveImage,
             videoEndpointUrl: chatConfig.videoEndpointUrl || '',
             adultMode: chatConfig.adultMode === true,
+            adultPresetId: char.adultPresetId || undefined,
             image: avatarDataUrl,
             strength: 0.45,
             duration: 5,
@@ -1955,8 +2012,151 @@ export default function App() {
     ]
   );
 
+  // Modo libre /sd: genera imagen directo con el prompt del usuario o con el
+  // último mensaje literal del chat (/sd raw_last), sin pasar por el LLM.
+  const handleSdCommand = useCallback(
+    async (rawText: string, char: CharacterCard): Promise<boolean> => {
+      const trimmed = rawText.trim();
+      if (!/^\/sd(\s|$)/i.test(trimmed)) return false;
+      const rest = trimmed.replace(/^\/sd\s*/i, '').trim();
+      const isRawLast = /^raw_last$/i.test(rest);
+      const userMsg: ChatMessage = {
+        id: `msg-u-${Date.now().toString(36)}`,
+        role: 'user',
+        swipes: [trimmed],
+        swipeIndex: 0,
+        timestamp: Date.now(),
+      };
+      const pendingId = `msg-sd-pending-${Date.now().toString(36)}`;
+      const pending: ChatMessage = {
+        id: pendingId,
+        role: 'assistant',
+        type: 'text',
+        swipes: [isRawLast ? 'Generando imagen con el último mensaje…' : 'Generando imagen…'],
+        swipeIndex: 0,
+        timestamp: Date.now() + 1,
+        photoPending: true,
+      };
+      updateSessionMessages(char.id, (prev) => [...prev, userMsg, pending]);
+      const replacePending = (next: ChatMessage) => {
+        updateSessionMessages(char.id, (prev) =>
+          prev.map((m) => (m.id === pendingId ? next : m))
+        );
+      };
+      const lastMsg = [...currentMessages]
+        .reverse()
+        .find(
+          (m) =>
+            m.type !== 'photo' &&
+            m.type !== 'video' &&
+            (m.swipes[m.swipeIndex] ?? '').trim().length > 0
+        );
+      const lastMessage = lastMsg ? (lastMsg.swipes[lastMsg.swipeIndex] ?? '').trim() : '';
+      if (isRawLast && !lastMessage) {
+        replacePending({
+          id: `msg-sd-err-${Date.now().toString(36)}`,
+          role: 'assistant',
+          swipes: ['No hay mensaje previo en el chat para usar /sd raw_last.'],
+          swipeIndex: 0,
+          timestamp: Date.now(),
+        });
+        return true;
+      }
+      if (!isRawLast && !rest) {
+        replacePending({
+          id: `msg-sd-err-${Date.now().toString(36)}`,
+          role: 'assistant',
+          swipes: ['Uso: /sd <prompt> para generar con tu prompt, o /sd raw_last para usar el último mensaje del chat.'],
+          swipeIndex: 0,
+          timestamp: Date.now(),
+        });
+        return true;
+      }
+      try {
+        const currentScene = sceneStates[char.id]
+          ? migrateSceneState(sceneStates[char.id], char)
+          : createDefaultSceneState(char);
+        const { image: effectiveImage } = resolveMotorsForCharacter(char);
+        const avatarDataUrl = await avatarToDataUrl(char.avatar);
+        const res = await apiFetch('/api/image/generate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            character: char,
+            sceneState: currentScene,
+            trigger: 'explicit',
+            bypassCooldown: true,
+            mode: 'scene',
+            imageConfig: effectiveImage,
+            mediaProvider: chatConfig.mediaProvider === 'legacy' ? 'legacy' : 'local',
+            promptProfile: chatConfig.promptProfile,
+            adultMode: chatConfig.adultMode === true,
+            adultPresetId: char.adultPresetId || undefined,
+            image: avatarDataUrl,
+            strength: 0.45,
+            ...(isRawLast
+              ? { rawLast: true, lastMessage }
+              : { freePrompt: rest }),
+            chatConfig: {
+              customBaseUrl: chatConfig.customBaseUrl,
+              customModel: chatConfig.customModel,
+              openrouterPreset: chatConfig.openrouterPreset,
+            },
+          }),
+        });
+        const data = (await res.json().catch(() => null)) as
+          | {
+              ok?: boolean;
+              photo?: ChatMessage['photo'];
+              error?: string;
+            }
+          | null;
+        if (!res.ok || !data?.ok || !data.photo?.url) {
+          throw new Error(data?.error || `No se pudo generar la imagen (HTTP ${res.status}).`);
+        }
+        const photo = data.photo;
+        replacePending({
+          id: `msg-photo-${Date.now().toString(36)}`,
+          role: 'assistant',
+          type: 'photo',
+          photo,
+          swipes: [photo.caption || ''],
+          swipeIndex: 0,
+          timestamp: Date.now(),
+        });
+        setGalleryRefresh((n) => n + 1);
+        void handleSaveSceneState({
+          ...currentScene,
+          hasSentPhotoBefore: true,
+          turnsSinceLastPhoto: 0,
+        });
+      } catch (err) {
+        replacePending({
+          id: `msg-sd-err-${Date.now().toString(36)}`,
+          role: 'assistant',
+          swipes: [`No se pudo generar la imagen: ${err instanceof Error ? err.message : 'error desconocido'}`],
+          swipeIndex: 0,
+          timestamp: Date.now(),
+        });
+      }
+      return true;
+    },
+    [
+      currentMessages,
+      sceneStates,
+      chatConfig,
+      resolveMotorsForCharacter,
+      updateSessionMessages,
+      handleSaveSceneState,
+    ]
+  );
+
   const handleSendMessage = async (text: string) => {
     primeAudioForMobile();
+    if (/^\/sd(\s|$)/i.test(text.trim())) {
+      await handleSdCommand(text, activeCharacter);
+      return;
+    }
     const char = activeCharacter;
     const cleanExisting = currentMessages.filter(
       (m) => (m.swipes[m.swipeIndex] ?? '').trim().length > 0
@@ -2644,6 +2844,9 @@ export default function App() {
               isGenerating={isGenerating}
               mediaAvailable={mediaStatus?.available === true}
               adultMode={chatConfig.adultMode === true}
+              activeAdultPresetId={activeCharacter.adultPresetId || null}
+              onSelectAdultPreset={handleSelectAdultPreset}
+              adultPresetNotice={adultPresetNotice}
               generatingPhoto={generatingPhoto}
               onGeneratePhoto={() => void handleGenerateManualPhoto('scene').catch(() => {})}
               onOpenGallery={() => {
@@ -2796,6 +2999,8 @@ export default function App() {
               onChangeMotorPresets={setMotorPresets}
               promptProfiles={promptProfiles}
               onSelectPromptProfile={handleSelectPromptProfile}
+              onSelectAdultPreset={handleSelectAdultPreset}
+              adultPresetNotice={adultPresetNotice}
               mediaStatus={mediaStatus}
               onRefreshMediaStatus={() => {
                 apiFetch('/api/media/status')

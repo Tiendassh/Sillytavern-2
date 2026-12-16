@@ -1,4 +1,5 @@
 import type {
+  AdultPreset,
   CharacterCard,
   ChatMessage,
   EmotionalEnergy,
@@ -1193,8 +1194,9 @@ export function buildCharacterPhotoPrompt(params: {
   sceneState: SceneState;
   trigger: PhotoTriggerKind;
   adultMode?: boolean;
+  adultPreset?: AdultPreset | null;
 }): { prompt: string; tags: string[]; seed: number; caption: string } {
-  const { character, sceneState, trigger, adultMode } = params;
+  const { character, sceneState, trigger, adultMode, adultPreset } = params;
   const charName = (character.name || 'Personaje').trim() || 'Personaje';
   const descRaw =
     (typeof character.description === 'string' ? character.description : '')
@@ -1231,6 +1233,7 @@ export function buildCharacterPhotoPrompt(params: {
     `Iluminación: ${lighting}.`,
     `Estilo: foto de celular, cámara frontal, leve desenfoque, grano natural, textura de piel real, apariencia cotidiana sin pose de estudio.`,
     adultMode ? ADULT_MODE_MEDIA_PROMPT + '.' : '',
+    adultPreset?.promptFragment ? adultPreset.promptFragment + '.' : '',
     `Restricción estricta: sin texto en la imagen, sin letras, sin marcas de agua, sin interfaz.`,
   ]
     .filter(Boolean)
