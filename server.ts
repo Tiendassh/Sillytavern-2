@@ -57,6 +57,12 @@ import {
   coerceAdultPreset,
 } from './src/data/adultPresets.ts';
 import {
+  buildSdFinalPrompt,
+  combineNegativePrompts,
+  resolveSdGenerationConfig,
+  type SdResolvedConfig,
+} from './src/data/sdPresets.ts';
+import {
   buildNsfwPhiText,
   getNsfwPhiSamplerForLevel,
   normalizeNsfwPhiLevel,
@@ -344,6 +350,7 @@ interface GalleryJob {
   strength?: number;
   adultMode?: boolean;
   adultPreset?: AdultPreset | null;
+  imageConfig?: Partial<ImageGenConfig>;
 }
 
 const galleryJobs = new Map<string, GalleryJob>();
@@ -382,6 +389,12 @@ async function generateImageWithFallback(params: {
   height: number;
   steps: number;
   seed?: number;
+  /** CFG / guidance scale opcional (se envía al motor si lo soporta). */
+  cfg?: number;
+  /** Sampler opcional (ej. DPM++ 2M Karras). */
+  sampler?: string;
+  /** Id de modelo opcional (HuggingFace o alias). */
+  model?: string;
   /** Imagen de perfil/referencia para img2img (data URL base64 o URL). */
   image?: string;
   /** Fuerza de img2img (0.35-0.55 recomendado). */
@@ -408,6 +421,9 @@ async function generateImageWithFallback(params: {
           height: params.height,
           steps: params.steps,
           seed: params.seed,
+          cfg: params.cfg,
+          sampler: params.sampler,
+          model: params.model,
           image: params.image,
           strength: params.strength,
           timeoutMs: 180_000,
@@ -434,19 +450,35 @@ async function generateImageWithFallback(params: {
   }
 
   const startedAt = Date.now();
-  const localRes = await fetch(`${LOCAL_MEDIA_BASE}/api/image/generate`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      prompt: params.prompt,
-      negative_prompt: params.negativePrompt,
-      width: params.width,
-      height: params.height,
-      steps: params.steps,
-      seed: params.seed,
-    }),
-    signal: AbortSignal.timeout(LOCAL_MEDIA_TIMEOUT_MS),
-  });
+  const localBaseBody: Record<string, unknown> = {
+    prompt: params.prompt,
+    negative_prompt: params.negativePrompt,
+    width: params.width,
+    height: params.height,
+    steps: params.steps,
+    seed: params.seed,
+  };
+  const localOptional: Record<string, unknown> = {};
+  if (typeof params.cfg === 'number' && Number.isFinite(params.cfg)) {
+    localOptional.cfg_scale = Math.min(20, Math.max(1, params.cfg));
+  }
+  if (typeof params.sampler === 'string' && params.sampler.trim()) {
+    localOptional.sampler_name = params.sampler.trim();
+  }
+  if (typeof params.model === 'string' && params.model.trim()) {
+    localOptional.model = params.model.trim();
+  }
+  const postLocal = async (body: Record<string, unknown>) =>
+    fetch(`${LOCAL_MEDIA_BASE}/api/image/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(LOCAL_MEDIA_TIMEOUT_MS),
+    });
+  let localRes = await postLocal({ ...localBaseBody, ...localOptional });
+  if (!localRes.ok && [400, 404, 422].includes(localRes.status) && Object.keys(localOptional).length > 0) {
+    localRes = await postLocal(localBaseBody);
+  }
   const localJson: any = await localRes.json().catch(() => null);
   if (!localRes.ok || !localJson?.ok || !localJson?.url) {
     throw new Error(
@@ -526,6 +558,148 @@ function normalizeImageDataUrl(raw?: string): string | undefined {
   return resolveAvatarImageDataUrl(val);
 }
 
+interface SdLlmChatOptions {
+  customBaseUrl?: string;
+  customModel?: string;
+  openrouterPreset?: string;
+}
+
+function cleanLlmSdPrompt(raw: string): string {
+  return raw
+    .replace(/```[a-z]*\n?/gi, '')
+    .replace(/```/g, '')
+    .replace(/^[\s"']+|[\s"']+$/g, '')
+    .replace(/\s*\n+\s*/g, ', ')
+    .replace(/\s+/g, ' ')
+    .replace(/^prompt\s*:\s*/i, '')
+    .trim()
+    .slice(0, 600);
+}
+
+/**
+ * Convierte el contexto del chat en un prompt SD usando el LLM configurado
+ * (Ollama local, endpoint custom u OpenRouter). Si falla o no hay config,
+ * devuelve '' para que el llamador use el prompt built-in como fallback.
+ */
+async function generateSdPromptWithLlm(params: {
+  template: string;
+  context: string;
+  chat?: SdLlmChatOptions;
+}): Promise<string> {
+  const template = (params.template || '').trim();
+  const context = (params.context || '').trim();
+  if (!template || !context) return '';
+  try {
+    const rawBaseInput =
+      params.chat?.customBaseUrl?.trim() ||
+      process.env.CUSTOM_CHAT_BASE_URL?.trim() ||
+      'http://127.0.0.1:11434';
+    const rawBase = normalizeChatBaseUrl(rawBaseInput);
+    const validatedBase = await validateExternalUrl(
+      rawBase,
+      process.env.CUSTOM_CHAT_BASE_URL
+    );
+    const isOpenRouter = isOpenRouterUrl(validatedBase);
+    const normalized = isOpenRouter
+      ? OPENROUTER_API_BASE_URL
+      : validatedBase.toString().replace(/\/+$/, '');
+    const isOllamaHost =
+      !isOpenRouter &&
+      (validatedBase.port === '11434' ||
+        normalized.endsWith('/api/chat') ||
+        !normalized.endsWith('/v1'));
+    const isExplicitOpenAi = isOpenRouter || normalized.endsWith('/chat/completions');
+    const isNativeOllamaChat = !isExplicitOpenAi && isOllamaHost;
+    const targetUrl = isOpenRouter
+      ? `${OPENROUTER_API_BASE_URL}/chat/completions`
+      : normalized.endsWith('/api/chat') || isExplicitOpenAi
+        ? normalized
+        : isNativeOllamaChat
+          ? `${normalized.replace(/\/v1$/, '')}/api/chat`
+          : `${normalized}/chat/completions`;
+    const requestedModel =
+      params.chat?.customModel?.trim() ||
+      (isOpenRouter
+        ? process.env.OPENROUTER_MODEL?.trim() || DEFAULT_OPENROUTER_MODEL
+        : process.env.CUSTOM_CHAT_MODEL?.trim() || 'qwen-uncensored');
+    const modelName = isOpenRouter
+      ? parseOpenRouterModelInput(
+          requestedModel === 'qwen-uncensored'
+            ? process.env.OPENROUTER_MODEL?.trim() || DEFAULT_OPENROUTER_MODEL
+            : requestedModel,
+          params.chat?.openrouterPreset ?? process.env.OPENROUTER_PRESET
+        ).model
+      : requestedModel;
+    const apiKey = isOpenRouter
+      ? getOpenRouterApiKey() || process.env.CUSTOM_CHAT_API_KEY?.trim() || ''
+      : process.env.CUSTOM_CHAT_API_KEY?.trim() || '';
+    if (isOpenRouter && !apiKey) return '';
+    const headers: Record<string, string> = buildTunnelHeaders({
+      'Content-Type': 'application/json',
+    });
+    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+    if (isOpenRouter) {
+      headers['HTTP-Referer'] = `http://127.0.0.1:${PORT}`;
+      headers['X-Title'] = 'SillyTavern Studio';
+    }
+    const messages = [
+      { role: 'system', content: template },
+      { role: 'user', content: context },
+    ];
+    const payload = isNativeOllamaChat
+      ? {
+          model: modelName,
+          stream: false,
+          messages,
+          options: { temperature: 0.3, num_predict: 180 },
+        }
+      : {
+          model: modelName,
+          stream: false,
+          temperature: 0.3,
+          max_tokens: 180,
+          messages,
+        };
+    const res = await fetch(targetUrl, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!res.ok) return '';
+    const json: any = await res.json().catch(() => null);
+    const raw =
+      (typeof json?.choices?.[0]?.message?.content === 'string' &&
+        json.choices[0].message.content) ||
+      (typeof json?.message?.content === 'string' && json.message.content) ||
+      (typeof json?.choices?.[0]?.text === 'string' && json.choices[0].text) ||
+      '';
+    return cleanLlmSdPrompt(raw);
+  } catch {
+    return '';
+  }
+}
+
+function resolveSdConfigSafe(imageConfig?: Partial<ImageGenConfig> | null): SdResolvedConfig {
+  return resolveSdGenerationConfig(imageConfig || {});
+}
+
+function characterSdFields(character?: Partial<CharacterCard> | null): {
+  prefix: string;
+  negative: string;
+} {
+  return {
+    prefix:
+      typeof character?.characterPromptPrefix === 'string'
+        ? character.characterPromptPrefix.trim()
+        : '',
+    negative:
+      typeof character?.negativePrompt === 'string'
+        ? character.negativePrompt.trim()
+        : '',
+  };
+}
+
 async function runGalleryJob(job: GalleryJob): Promise<GaleriaItem> {
   const promptParts = buildGalleryPrompt({
     character: job.character,
@@ -536,12 +710,28 @@ async function runGalleryJob(job: GalleryJob): Promise<GaleriaItem> {
   });
   const seed = gallerySeedFor(job.personajeId);
   const startedAt = Date.now();
+  const sdCfg = resolveSdConfigSafe(job.imageConfig);
+  const charSd = characterSdFields(job.character);
+  const finalPrompt = buildSdFinalPrompt({
+    characterPromptPrefix: charSd.prefix,
+    commonPromptPrefix: sdCfg.commonPromptPrefix,
+    scenePrompt: promptParts.prompt,
+    stylePrompt: sdCfg.stylePrompt,
+  });
+  const finalNegative = combineNegativePrompts([
+    sdCfg.negativePrompt,
+    charSd.negative,
+    promptParts.negativePrompt,
+  ]);
   const generated = await generateImageWithFallback({
-    prompt: promptParts.prompt,
-    negativePrompt: promptParts.negativePrompt,
+    prompt: finalPrompt,
+    negativePrompt: finalNegative,
     width: 640,
     height: 832,
-    steps: 6,
+    steps: sdCfg.steps,
+    cfg: sdCfg.cfgScale,
+    sampler: sdCfg.sampler,
+    model: sdCfg.model,
     seed,
     image: job.image,
     strength: job.strength,
@@ -559,9 +749,9 @@ async function runGalleryJob(job: GalleryJob): Promise<GaleriaItem> {
     id,
     personajeId: job.personajeId,
     mensajeId: job.mensajeId,
-    prompt: promptParts.prompt,
+    prompt: finalPrompt,
     promptBase: promptParts.promptBase,
-    negativePrompt: promptParts.negativePrompt,
+    negativePrompt: finalNegative,
     archivo: path.relative(DATA_DIR, target),
     url: `/api/galeria/file/${encodeURIComponent(slug)}/${encodeURIComponent(filename)}`,
     width: generated.width,
@@ -637,6 +827,7 @@ export interface ColabVideoJob {
   strength?: number;
   adultMode?: boolean;
   adultPreset?: AdultPreset | null;
+  negativePrompt?: string;
   item?: GaleriaItem;
 }
 
@@ -793,6 +984,7 @@ async function runVideoJob(job: ColabVideoJob): Promise<GaleriaItem> {
   try {
     result = await colabGenerateVideo({
       prompt: job.prompt,
+      negativePrompt: job.negativePrompt,
       frames: COLAB_VIDEO_FRAMES,
       fps: COLAB_VIDEO_FPS,
       width: 480,
@@ -954,6 +1146,7 @@ export interface LiveVideoSession {
   scene: SceneState;
   style: string;
   promptBase: string;
+  negativePrompt?: string;
   image?: string;
   strength: number;
   segments: LiveVideoSegment[];
@@ -4264,6 +4457,7 @@ async function startServer(): Promise<void> {
         adultMode?: boolean;
         adultPresetId?: string;
         adultPreset?: unknown;
+        imageConfig?: Partial<ImageGenConfig>;
       };
 
       let character: CharacterCard | null = null;
@@ -4325,6 +4519,7 @@ async function startServer(): Promise<void> {
         strength: typeof body.strength === 'number' ? body.strength : 0.45,
         adultMode,
         adultPreset,
+        imageConfig: body.imageConfig,
       };
       galleryJobs.set(jobId, job);
       galleryQueue.push(jobId);
@@ -4720,22 +4915,18 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
       });
 
       const reqImgCfg = body.imageConfig || {};
-      const styleSuffix = (
-        reqImgCfg.stylePrompt ??
-        'cinematic photo, 35mm, film grain, shallow depth of field, natural skin texture'
-      ).trim();
-      const negativePrompt = [
-        reqImgCfg.negativePrompt,
+      const sdCfg = resolveSdConfigSafe(reqImgCfg);
+      const charSd = characterSdFields(char);
+      const styleSuffix = sdCfg.stylePrompt.trim();
+      const negativePrompt = combineNegativePrompts([
+        sdCfg.negativePrompt,
+        charSd.negative,
         adultPreset?.negativeFragment,
         DEFAULT_ADULT_NEGATIVE_PROMPT,
-      ]
-        .filter((v): v is string => Boolean(v && String(v).trim()))
-        .join(', ');
-
-      const finalPrompt =
+      ]);
+      const sceneSubject =
         mode === 'portrait'
           ? [
-              styleSuffix,
               `close-up portrait of ${char.name}, ${
                 (typeof char.description === 'string' ? char.description : '')
                   .replace(/\{\{char\}\}/gi, char.name)
@@ -4743,13 +4934,23 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
                   .trim()
                   .slice(0, 220) || 'natural expressive face'
               }`,
-              adultMode ? ADULT_MODE_MEDIA_PROMPT : '',
-              adultPreset?.promptFragment || '',
               'head and shoulders, looking at camera, natural expression',
             ]
               .filter(Boolean)
               .join(', ')
-          : [styleSuffix, built.prompt].filter(Boolean).join(', ');
+          : built.prompt;
+      const finalPrompt = buildSdFinalPrompt({
+        characterPromptPrefix: charSd.prefix,
+        commonPromptPrefix: sdCfg.commonPromptPrefix,
+        scenePrompt: sceneSubject,
+        stylePrompt: styleSuffix,
+        extras: [
+          adultMode ? ADULT_MODE_MEDIA_PROMPT : '',
+          adultPreset?.promptFragment && !sceneSubject.includes(adultPreset.promptFragment)
+            ? adultPreset.promptFragment
+            : '',
+        ],
+      });
 
       const initImage =
         normalizeImageDataUrl(body.image || body.initImageBase64) ||
@@ -4764,7 +4965,10 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
         negativePrompt,
         width: Math.min(1536, Math.max(256, Number(reqImgCfg.width) || 832)),
         height: Math.min(1536, Math.max(256, Number(reqImgCfg.height) || 1216)),
-        steps: Math.min(40, Math.max(4, Number(reqImgCfg.steps) || 8)),
+        steps: sdCfg.steps,
+        cfg: sdCfg.cfgScale,
+        sampler: sdCfg.sampler,
+        model: sdCfg.model,
         seed: built.seed,
         image: initImage,
         strength,
@@ -4932,9 +5136,14 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
       adultMode: session.adultMode,
       adultPreset: session.adultPreset,
     });
-    const prompt = [session.style, basePrompt, mediaRails(session.adultMode)]
-      .filter(Boolean)
-      .join(' ');
+    const charSd = characterSdFields(session.character);
+    const prompt = buildSdFinalPrompt({
+      characterPromptPrefix: charSd.prefix,
+      commonPromptPrefix: session.style,
+      scenePrompt: basePrompt,
+      stylePrompt: '',
+      extras: [mediaRails(session.adultMode)],
+    });
     const slug = safePersonajeSlug(session.personajeId);
     const dir = path.resolve(MEDIA_DIR, slug);
     fs.mkdirSync(dir, { recursive: true });
@@ -4942,6 +5151,7 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
     try {
       const result = await colabGenerateVideo({
         prompt,
+        negativePrompt: session.negativePrompt,
         frames: COLAB_VIDEO_FRAMES,
         fps: COLAB_VIDEO_FPS,
         width: 480,
@@ -5103,11 +5313,22 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
         typeof body.strength === 'number' && Number.isFinite(body.strength)
           ? Math.min(0.9, Math.max(0.1, body.strength))
           : 0.45;
-      const style = resolveMediaStyle({
-        profileId: body.promptProfile,
-        mediaStyle: body.mediaStyle,
-        fallback: body.imageConfig?.stylePrompt,
-      });
+      const sdCfgLive = resolveSdConfigSafe(body.imageConfig);
+      const charSdLive = characterSdFields(char);
+      const style =
+        (body.mediaStyle || '').trim() ||
+        sdCfgLive.commonPromptPrefix.trim() ||
+        resolveMediaStyle({
+          profileId: body.promptProfile,
+          mediaStyle: body.mediaStyle,
+          fallback: body.imageConfig?.stylePrompt,
+        });
+      const liveNegative = combineNegativePrompts([
+        sdCfgLive.negativePrompt,
+        charSdLive.negative,
+        adultPreset?.negativeFragment,
+        DEFAULT_ADULT_NEGATIVE_PROMPT,
+      ]);
       const id = `live_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
       const session: LiveVideoSession = {
         id,
@@ -5121,6 +5342,7 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
         scene,
         style,
         promptBase: '',
+        negativePrompt: liveNegative,
         image,
         strength,
         segments: [],
@@ -5315,6 +5537,15 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
       adultPresetId?: string;
       adultPreset?: unknown;
       aspectRatio?: string;
+      /** Modo libre: /sd <prompt> — usa este prompt literal sin LLM ni prefijo de personaje. */
+      freePrompt?: string;
+      /** Modo libre: /sd raw_last — usa el último mensaje del chat tal cual. */
+      rawLast?: boolean;
+      lastMessage?: string;
+      /** Contexto del chat para que el LLM genere el prompt SD (sdPromptTemplate). */
+      chatContext?: string | Array<{ role?: string; content?: string }>;
+      chatConfig?: SdLlmChatOptions;
+      chatModelConfig?: SdLlmChatOptions;
     };
 
     if (body.mediaProvider !== 'legacy') {
@@ -5336,25 +5567,70 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
           character: char,
         });
         const adultMode = body.adultMode === true || Boolean(adultPreset);
+        const sdCfg = resolveSdConfigSafe(body.imageConfig);
+        const charSd = characterSdFields(char);
+        const rawLast = body.rawLast === true;
+        const freeMode =
+          !rawLast && typeof body.freePrompt === 'string' && body.freePrompt.trim().length > 0;
         const style = resolveMediaStyle({
           profileId: body.promptProfile,
           mediaStyle: body.mediaStyle,
-          fallback: body.imageConfig?.stylePrompt,
+          fallback: sdCfg.stylePrompt,
         });
-        let subject = (body.prompt || '').trim();
+        let subject = '';
         let caption = '';
-        if (!subject) {
-          const built = buildCharacterPhotoPrompt({
-            character: char,
-            sceneState: scene,
-            trigger: localTrigger,
-            adultMode,
-            adultPreset,
-          });
-          subject = built.prompt;
-          caption = built.caption || '';
+        let promptSource: 'free' | 'raw_last' | 'llm' | 'builtin' | 'body' = 'builtin';
+        if (rawLast) {
+          subject = (
+            typeof body.lastMessage === 'string'
+              ? body.lastMessage
+              : typeof body.prompt === 'string'
+                ? body.prompt
+                : ''
+          ).trim();
+          promptSource = 'raw_last';
+        } else if (freeMode) {
+          subject = String(body.freePrompt || '').trim();
+          promptSource = 'free';
+        } else {
+          subject = (body.prompt || '').trim();
+          if (subject) promptSource = 'body';
+          if (!subject && mode === 'scene') {
+            const rawCtx = body.chatContext;
+            const ctxText = Array.isArray(rawCtx)
+              ? rawCtx
+                  .filter((m) => m && typeof m.content === 'string' && m.content.trim())
+                  .slice(-8)
+                  .map((m) => `${m.role === 'assistant' ? char.name || 'Personaje' : 'Usuario'}: ${String(m.content).trim()}`)
+                  .join('\n')
+              : typeof rawCtx === 'string'
+                ? rawCtx.trim()
+                : '';
+            if (ctxText) {
+              const llmPrompt = await generateSdPromptWithLlm({
+                template: sdCfg.sdPromptTemplate,
+                context: ctxText,
+                chat: body.chatConfig || body.chatModelConfig,
+              });
+              if (llmPrompt) {
+                subject = llmPrompt;
+                promptSource = 'llm';
+              }
+            }
+          }
+          if (!subject) {
+            const built = buildCharacterPhotoPrompt({
+              character: char,
+              sceneState: scene,
+              trigger: localTrigger,
+              adultMode,
+              adultPreset,
+            });
+            subject = built.prompt;
+            caption = built.caption || '';
+          }
         }
-        if (mode === 'portrait') {
+        if (mode === 'portrait' && !freeMode && !rawLast) {
           const description = (typeof char.description === 'string' ? char.description : '')
             .replace(/\{\{char\}\}/gi, char.name || '')
             .replace(/\{\{user\}\}/gi, '')
@@ -5368,17 +5644,39 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
             .filter(Boolean)
             .join(', ');
         }
-        const finalPrompt = [
-          style,
-          subject,
-          adultMode ? ADULT_MODE_MEDIA_PROMPT : '',
-          adultPreset?.promptFragment && !subject.includes(adultPreset.promptFragment)
-            ? adultPreset.promptFragment
-            : '',
-          mediaRails(adultMode),
-        ]
-          .filter(Boolean)
-          .join(', ');
+        if (!subject) {
+          res.status(400).json({
+            ok: false,
+            error: rawLast
+              ? 'No hay mensaje previo en el chat para usar con /sd raw_last.'
+              : 'Prompt de imagen vacío.',
+          });
+          return;
+        }
+        const finalPrompt = buildSdFinalPrompt({
+          characterPromptPrefix: freeMode ? '' : charSd.prefix,
+          commonPromptPrefix: sdCfg.commonPromptPrefix,
+          scenePrompt: subject,
+          stylePrompt: style,
+          extras:
+            freeMode || rawLast
+              ? []
+              : [
+                  adultMode ? ADULT_MODE_MEDIA_PROMPT : '',
+                  adultPreset?.promptFragment && !subject.includes(adultPreset.promptFragment)
+                    ? adultPreset.promptFragment
+                    : '',
+                  mediaRails(adultMode),
+                ],
+          freeMode,
+          rawLast,
+        });
+        const combinedNegative = combineNegativePrompts([
+          sdCfg.negativePrompt,
+          freeMode || rawLast ? '' : charSd.negative,
+          adultPreset?.negativeFragment,
+          DEFAULT_ADULT_NEGATIVE_PROMPT,
+        ]);
         const initImage =
           normalizeImageDataUrl(body.image || body.inputImageBase64 || body.referenceImageUrl) ||
           resolveAvatarImageDataUrl(char.avatar);
@@ -5390,20 +5688,20 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
         const width = isPortrait ? 512 : 512;
         const height = isPortrait ? 512 : 640;
         const startedAt = Date.now();
-        const negativePrompt = [
-          body.imageConfig?.negativePrompt,
-          adultPreset?.negativeFragment,
-          DEFAULT_ADULT_NEGATIVE_PROMPT,
-        ]
-          .filter((v): v is string => Boolean(v && String(v).trim()))
-          .join(', ');
+        console.log(
+          `[image] char=${char.id || 'anon'} source=${promptSource} preset=${sdCfg.modelPreset}` +
+            ` model=${sdCfg.model} cfg=${sdCfg.cfgScale} steps=${sdCfg.steps} sampler=${sdCfg.sampler}`
+        );
         // Cadena Colab GPU → sd-turbo local (misma que usa la galería).
         const generated = await generateImageWithFallback({
           prompt: finalPrompt,
-          negativePrompt,
+          negativePrompt: combinedNegative,
           width,
           height,
-          steps: 6,
+          steps: sdCfg.steps,
+          cfg: sdCfg.cfgScale,
+          sampler: sdCfg.sampler,
+          model: sdCfg.model,
           seed: gallerySeedFor(char.id || 'anon'),
           image: initImage,
           strength,
@@ -5435,7 +5733,7 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
               personajeId: char.id,
               prompt: finalPrompt,
               promptBase: subject,
-              negativePrompt,
+              negativePrompt: combinedNegative,
               archivo: path.relative(DATA_DIR, gtarget),
               url: `/api/galeria/file/${encodeURIComponent(slug)}/${encodeURIComponent(gfile)}`,
               width: generated.width,
@@ -5543,6 +5841,8 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
         mediaStyle: body.mediaStyle,
         fallback: body.imageConfig?.stylePrompt,
       });
+      const sdCfgVideo = resolveSdConfigSafe(body.imageConfig);
+      const charSdVideo = characterSdFields(char);
       const basePrompt = buildVideoPrompt({
         character: char,
         scene,
@@ -5550,9 +5850,19 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
         adultMode,
         adultPreset,
       });
-      const prompt = [style, basePrompt, mediaRails(adultMode)]
-        .filter(Boolean)
-        .join(' ');
+      const prompt = buildSdFinalPrompt({
+        characterPromptPrefix: charSdVideo.prefix,
+        commonPromptPrefix: sdCfgVideo.commonPromptPrefix,
+        scenePrompt: basePrompt,
+        stylePrompt: style,
+        extras: [mediaRails(adultMode)],
+      });
+      const videoNegative = combineNegativePrompts([
+        sdCfgVideo.negativePrompt,
+        charSdVideo.negative,
+        adultPreset?.negativeFragment,
+        DEFAULT_ADULT_NEGATIVE_PROMPT,
+      ]);
       const initImage =
         normalizeImageDataUrl(body.image || body.initImageBase64 || body.referenceImageUrl) ||
         resolveAvatarImageDataUrl(char.avatar);
@@ -5650,6 +5960,7 @@ ${characterName}: Estoy cansada de limpiar vasos. -> Dejá eso y vení acá. | T
         strength,
         adultMode,
         adultPreset,
+        negativePrompt: videoNegative,
       };
       colabVideoJobs.set(jobId, job);
       colabVideoQueue.push(jobId);

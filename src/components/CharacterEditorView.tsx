@@ -725,6 +725,47 @@ export function CharacterEditorView({
             </p>
           </div>
 
+          <div className="rounded-xl border border-[#3b1a22] bg-[#130c0f] p-3 sm:p-4 space-y-3">
+            <div className="text-xs font-semibold text-[#f7e9ec]">
+              Prompt de imagen del personaje (SD)
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[#e9cfd5] mb-1.5">
+                Character Prompt Prefix
+              </label>
+              <textarea
+                value={character.characterPromptPrefix ?? ''}
+                onChange={(e) =>
+                  onUpdateCharacter({ characterPromptPrefix: e.target.value })
+                }
+                rows={3}
+                placeholder="1girl, long brown hair, green eyes, curvy body, white t-shirt, <lora:mi_lora:0.8>"
+                className="w-full rounded-lg bg-[#090607] border border-[#3b1a22] px-3 py-2 text-xs font-mono-tabular text-[#f7e9ec] placeholder:text-[#7d6a70] focus:outline-none focus:border-[#e11d48]"
+              />
+              <p className="mt-1.5 text-[11px] text-[#b98b96]">
+                Apariencia fija (cabello, ojos, cuerpo, ropa base, LoRA). Se antepone a cada foto/video
+                del personaje para que el LLM sólo describa pose y escena.
+              </p>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[#e9cfd5] mb-1.5">
+                Negative Prompt del personaje (opcional)
+              </label>
+              <textarea
+                value={character.negativePrompt ?? ''}
+                onChange={(e) =>
+                  onUpdateCharacter({ negativePrompt: e.target.value })
+                }
+                rows={2}
+                placeholder="lowres, bad anatomy, extra fingers, blurry"
+                className="w-full rounded-lg bg-[#090607] border border-[#3b1a22] px-3 py-2 text-xs font-mono-tabular text-[#f7e9ec] placeholder:text-[#7d6a70] focus:outline-none focus:border-[#e11d48]"
+              />
+              <p className="mt-1.5 text-[11px] text-[#b98b96]">
+                Se combina con el Negative Prompt global y los negativos adultos existentes.
+              </p>
+            </div>
+          </div>
+
           <div>
             <label className="block text-xs font-medium text-slate-300 mb-1.5">
               Primer saludo al abrir el chat (usa {'{{user}}'} para nombrar a {userPersona.name})

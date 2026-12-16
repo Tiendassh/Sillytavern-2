@@ -12,6 +12,12 @@ import type {
   WorldInfo,
 } from '../types/tavern';
 import { ADULT_MODE_SYSTEM_PROMPT } from '../utils/roleplayCore';
+import {
+  DEFAULT_REALISTIC_COMMON_PREFIX,
+  DEFAULT_REALISTIC_NEGATIVE,
+  DEFAULT_SD_PROMPT_TEMPLATE,
+  getSdModelPreset,
+} from './sdPresets';
 
 export const ELEVENLABS_PRESET_VOICES = [
   { voice_id: 'IJwM6jaXXaJ834MtUle6', name: 'Cami', category: 'cloned' },
@@ -148,18 +154,23 @@ export const DEFAULT_CHAT_CONFIG: ChatModelConfig = {
   nsfwPhiControlNote: true,
 };
 
+const DEFAULT_SD_PRESET = getSdModelPreset('sdxl-realistic');
+
 export const DEFAULT_IMAGE_GEN_CONFIG: ImageGenConfig = {
   source: 'auto',
   endpointUrl: '',
   width: 832,
   height: 1216,
-  steps: 28,
-  cfgScale: 6,
-  samplerName: 'DPM++ 2M Karras',
+  steps: DEFAULT_SD_PRESET.steps,
+  cfgScale: DEFAULT_SD_PRESET.cfgScale,
+  samplerName: DEFAULT_SD_PRESET.samplerName,
   stylePrompt:
     'cinematic photo, 35mm, film grain, shallow depth of field, natural skin texture',
-  negativePrompt:
-    'cartoon, 3d render, plastic skin, extra fingers, deformed hands, blurry, watermark',
+  negativePrompt: DEFAULT_REALISTIC_NEGATIVE,
+  sdPromptTemplate: DEFAULT_SD_PROMPT_TEMPLATE,
+  commonPromptPrefix: DEFAULT_REALISTIC_COMMON_PREFIX,
+  modelPreset: DEFAULT_SD_PRESET.id,
+  model: DEFAULT_SD_PRESET.model,
 };
 
 export const BUILTIN_CHAT_PRESETS: SavedChatMotorPreset[] = [

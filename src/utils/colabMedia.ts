@@ -401,7 +401,11 @@ export async function colabGenerateImage(params: ColabImageParams): Promise<Cola
   };
   const optionalBody: Record<string, unknown> = {};
   if (typeof params.cfg === 'number' && Number.isFinite(params.cfg)) {
-    optionalBody.cfg = Math.min(20, Math.max(1, params.cfg));
+    const cfgVal = Math.min(20, Math.max(1, params.cfg));
+    optionalBody.cfg = cfgVal;
+    // La API de Colab actual lee guidance_scale/guidance; enviamos ambos alias.
+    optionalBody.guidance_scale = cfgVal;
+    optionalBody.guidance = cfgVal;
   }
   if (typeof params.sampler === 'string' && params.sampler.trim()) {
     optionalBody.sampler = params.sampler.trim();
