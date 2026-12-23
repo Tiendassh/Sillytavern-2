@@ -37,8 +37,10 @@ if command -v rsync >/dev/null 2>&1; then
 else
   cp -a "$SRC/." "$APP_DIR/"
 fi
-mkdir -p "$APP_DIR/data"
-cp -a "$DATA_DIR/." "$APP_DIR/data/"
+if [[ -d "$APP_DIR/data" && ! -L "$APP_DIR/data" ]]; then
+  mv "$APP_DIR/data" "$APP_DIR/data-package-$STAMP"
+fi
+ln -sfn "$DATA_DIR" "$APP_DIR/data"
 if [[ -f "$ENV_FILE" ]]; then
   install -m 600 "$ENV_FILE" "$APP_DIR/.env"
 fi
