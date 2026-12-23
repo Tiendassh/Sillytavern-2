@@ -529,12 +529,20 @@ export default function App() {
             const activeParams = hydratedStudio.models[hydratedStudio.active_model];
             const activePrompt = hydratedStudio.prompts[activeCharId];
             setChatConfig((prev) => {
-              const rawUrl = (
+              const candidateUrl = (
                 savedChat?.customBaseUrl ||
                 prev.customBaseUrl ||
                 configData?.defaultCustomBaseUrl ||
-                'http://127.0.0.1:11434'
+                ''
               ).trim();
+              const safeDefaultUrl =
+                configData?.defaultCustomBaseUrl &&
+                !isOpenRouterEndpoint(configData.defaultCustomBaseUrl)
+                  ? configData.defaultCustomBaseUrl
+                  : 'http://127.0.0.1:11434';
+              const rawUrl = isOpenRouterEndpoint(candidateUrl)
+                ? safeDefaultUrl
+                : candidateUrl || safeDefaultUrl;
               const cleanUrl = normalizeChatBaseUrl(rawUrl);
               const savedModel = (savedChat?.customModel || '').trim();
               const studioModel = (hydratedStudio?.active_model || '').trim();
@@ -576,12 +584,20 @@ export default function App() {
             });
           } else if (savedChat) {
             setChatConfig((prev) => {
-              const rawUrl = (
+              const candidateUrl = (
                 savedChat.customBaseUrl ||
                 prev.customBaseUrl ||
                 configData?.defaultCustomBaseUrl ||
-                'http://127.0.0.1:11434'
+                ''
               ).trim();
+              const safeDefaultUrl =
+                configData?.defaultCustomBaseUrl &&
+                !isOpenRouterEndpoint(configData.defaultCustomBaseUrl)
+                  ? configData.defaultCustomBaseUrl
+                  : 'http://127.0.0.1:11434';
+              const rawUrl = isOpenRouterEndpoint(candidateUrl)
+                ? safeDefaultUrl
+                : candidateUrl || safeDefaultUrl;
               const cleanUrl = normalizeChatBaseUrl(rawUrl);
               const savedModel = (savedChat.customModel || '').trim();
               const installed = configData?.installedOllamaModels || [];
