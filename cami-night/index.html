@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#111019">
+  <title>Cami Night</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <button class="icon-button" id="menuButton" aria-label="Abrir menú">☰</button>
+      <div class="brand"><span class="brand-mark">✦</span><span>CAMI <small>NIGHT</small></span></div>
+      <button class="icon-button" id="newChat" aria-label="Nuevo chat">＋</button>
+    </header>
+    <section class="profile">
+      <div class="portrait-wrap">
+        <img id="camiAvatar" src="/assets/cami-identidad-principal.jpg" alt="Cami" onerror="this.style.display='none';document.querySelector('.portrait-fallback').style.display='grid'">
+        <div class="portrait-fallback">C</div>
+        <span class="online-dot"></span>
+      </div>
+      <div class="profile-copy">
+        <div class="eyebrow">TU COMPAÑERA</div>
+        <h1>Cami</h1>
+        <p>Acá estoy. ¿Seguimos donde quedamos?</p>
+      </div>
+      <button class="profile-more" id="profileButton" aria-label="Perfil de Cami">•••</button>
+    </section>
+    <section class="chat-panel" aria-label="Conversación">
+      <div class="chat-meta"><span class="live-dot"></span><span id="connectionState">CONECTANDO CON CAMI</span><span class="meta-line"></span><span id="modelName">MOTOR LOCAL</span></div>
+      <div id="messages" class="messages">
+        <div class="day-divider"><span>HOY</span></div>
+        <article class="message assistant">
+          <div class="bubble">Hola, che. Soy Cami. Este espacio es nuestro. 💜</div>
+          <time>recién</time>
+        </article>
+      </div>
+      <div id="errorBox" class="error-box" hidden></div>
+      <form id="composer" class="composer">
+        <button type="button" class="tool-button" id="attachButton" aria-label="Adjuntar">＋</button>
+        <textarea id="messageInput" rows="1" placeholder="Escribime algo..." aria-label="Mensaje"></textarea>
+        <button type="button" class="tool-button mic-button" id="micButton" aria-label="Dictar">⌁</button>
+        <button type="submit" class="send-button" id="sendButton" aria-label="Enviar">➤</button>
+      </form>
+      <div class="composer-foot"><span>CAMI NIGHT</span><span>CONVERSACIÓN PRIVADA</span></div>
+    </section>
+    <nav class="bottom-nav">
+      <button class="nav-item active"><span>◉</span>Chat</button>
+      <button class="nav-item" id="galleryButton"><span>▧</span>Galería</button>
+      <button class="nav-item" id="voiceButton"><span>♫</span>Voz</button>
+      <button class="nav-item" id="settingsButton"><span>⚙</span>Ajustes</button>
+    </nav>
+  </main>
+  <script src="/app.js" defer></script>
+</body>
+</html>
