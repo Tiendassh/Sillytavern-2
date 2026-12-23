@@ -61,7 +61,7 @@ const PORT =
     ? explicitPort
     : Number(process.env.PORT) || (IS_PROD ? 8010 : 3000);
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
+const DATA_DIR = path.resolve(process.env.DATA_DIR?.trim() || path.resolve(process.cwd(), 'data'));
 const VOICES_DIR = path.resolve(DATA_DIR, 'voices');
 const AVATARS_DIR = path.resolve(DATA_DIR, 'avatars');
 const PHOTOS_DIR = path.resolve(DATA_DIR, 'photos');
@@ -3225,7 +3225,7 @@ async function startServer(): Promise<void> {
   app.set('trust proxy', 1);
     // La configuracion ya se normaliza y deduplica; 2 MB alcanza de sobra para
   // settings, workspace y mensajes, y evita picos de memoria en una VPS de 2 GB.
-  app.use(express.json({ limit: '2mb' }));
+  app.use(express.json({ limit: '12mb' }));
 
   const configuredOrigins = new Set(
     (process.env.ALLOWED_ORIGINS || '*')
