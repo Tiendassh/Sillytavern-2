@@ -28,7 +28,7 @@ PY
 SRC="$(find /tmp/sillytavern-cami-next-extract -mindepth 1 -maxdepth 1 -type d | head -n1)"
 if [[ -z "$SRC" || ! -f "$SRC/server.ts" ]]; then echo "No pude localizar el código descargado."; exit 1; fi
 if command -v rsync >/dev/null 2>&1; then
-  rsync -a --delete --exclude=data --exclude=.env "$SRC/" "$APP_DIR/"
+  rsync -a --delete --exclude=/data/ --exclude=/.env "$SRC/" "$APP_DIR/"
 else
   cp -a "$SRC/." "$APP_DIR/"
 fi
