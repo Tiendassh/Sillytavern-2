@@ -319,11 +319,23 @@ export default function App() {
 
   const applyBundleState = useCallback((bundle: UnifiedWorkspaceBundle) => {
     const cleanName = bundle.usuario.name?.trim() || 'Usuario';
+    const existingCami =
+      bundle.personajes.find((character) => character.id === 'cami-mxbzdync') ||
+      bundle.personajes.find((character) => /^cami$/i.test(character.name.trim()));
+    const charactersWithCamiPhoto = existingCami
+      ? bundle.personajes.map((character) =>
+          character.id === existingCami.id
+            ? { ...character, avatar: '/api/avatars/file/cami-identidad-principal.jpg' }
+            : character
+        )
+      : bundle.personajes;
     setUserPersona({ ...bundle.usuario, name: cleanName });
     setWorlds(bundle.mundos);
-    setCharacters(bundle.personajes);
+    setCharacters(charactersWithCamiPhoto);
     setSessions(bundle.chats);
-    setActiveCharId(bundle.personajeActivoId || bundle.personajes[0]?.id || '');
+    setActiveCharId(
+      existingCami?.id || bundle.personajeActivoId || bundle.personajes[0]?.id || ''
+    );
     setCachedAudio({});
     setAudioError(null);
     setAudioWarning(null);
@@ -517,22 +529,32 @@ export default function App() {
             const activeParams = hydratedStudio.models[hydratedStudio.active_model];
             const activePrompt = hydratedStudio.prompts[activeCharId];
             setChatConfig((prev) => {
-              const rawUrl = (
+              const candidateUrl = (
                 savedChat?.customBaseUrl ||
                 prev.customBaseUrl ||
                 configData?.defaultCustomBaseUrl ||
-                'http://127.0.0.1:11434'
+                ''
               ).trim();
+              const safeDefaultUrl =
+                configData?.defaultCustomBaseUrl &&
+                !isOpenRouterEndpoint(configData.defaultCustomBaseUrl)
+                  ? configData.defaultCustomBaseUrl
+                  : 'http://127.0.0.1:11434';
+              const rawUrl = isOpenRouterEndpoint(candidateUrl)
+                ? safeDefaultUrl
+                : candidateUrl || safeDefaultUrl;
               const cleanUrl = normalizeChatBaseUrl(rawUrl);
               const savedModel = (savedChat?.customModel || '').trim();
               const studioModel = (hydratedStudio?.active_model || '').trim();
               const isOR = isOpenRouterEndpoint(cleanUrl);
               const installed = configData?.installedOllamaModels || [];
+              const savedModelIsInstalled =
+                Boolean(savedModel) && (!installed.length || installed.includes(savedModel));
               const resolvedModel = isOR
                 ? savedModel && savedModel !== 'qwen-uncensored'
                   ? savedModel
                   : DEFAULT_OPENROUTER_MODEL
-                : savedModel && savedModel !== 'qwen-uncensored'
+                : savedModelIsInstalled
                   ? savedModel
                   : (installed[0] || studioModel || prev.customModel || 'qwen-uncensored');
               const resolvedProvider = resolveHydratedProvider(
@@ -562,12 +584,20 @@ export default function App() {
             });
           } else if (savedChat) {
             setChatConfig((prev) => {
-              const rawUrl = (
+              const candidateUrl = (
                 savedChat.customBaseUrl ||
                 prev.customBaseUrl ||
                 configData?.defaultCustomBaseUrl ||
-                'http://127.0.0.1:11434'
+                ''
               ).trim();
+              const safeDefaultUrl =
+                configData?.defaultCustomBaseUrl &&
+                !isOpenRouterEndpoint(configData.defaultCustomBaseUrl)
+                  ? configData.defaultCustomBaseUrl
+                  : 'http://127.0.0.1:11434';
+              const rawUrl = isOpenRouterEndpoint(candidateUrl)
+                ? safeDefaultUrl
+                : candidateUrl || safeDefaultUrl;
               const cleanUrl = normalizeChatBaseUrl(rawUrl);
               const savedModel = (savedChat.customModel || '').trim();
               const installed = configData?.installedOllamaModels || [];
@@ -577,9 +607,9 @@ export default function App() {
                 provider: resolveHydratedProvider(savedChat.provider),
                 customBaseUrl: cleanUrl,
                 customModel:
-                  (savedModel && savedModel !== 'qwen-uncensored'
+                  (savedModel && (!installed.length || installed.includes(savedModel))
                     ? savedModel
-                    : installed[0] || savedModel) ||
+                    : installed[0]) ||
                   prev.customModel ||
                   configData?.defaultCustomModel ||
                   'llama3.2:3b',
