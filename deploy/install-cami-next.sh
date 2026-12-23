@@ -46,7 +46,7 @@ if [[ -f "$ENV_FILE" ]]; then
 fi
 cd "$APP_DIR"
 npm ci --include=dev --no-audit --no-fund
-NODE_OPTIONS="--max-old-space-size=768" npm run build
+NODE_OPTIONS="--max-old-space-size=512" npm run build
 cat > "/etc/systemd/system/$SERVICE.service" <<UNIT
 [Unit]
 Description=SillyTavern Cami Next (isolated replacement)
