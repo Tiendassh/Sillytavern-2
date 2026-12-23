@@ -49,7 +49,6 @@ WorkingDirectory=$APP_DIR
 Environment=NODE_ENV=production
 Environment=PORT=$PORT
 Environment=DATA_DIR=$DATA_DIR
-EnvironmentFile=-$ENV_FILE
 ExecStart=$NODE_BIN --import tsx server.ts --port=$PORT --prod
 Restart=always
 RestartSec=5
