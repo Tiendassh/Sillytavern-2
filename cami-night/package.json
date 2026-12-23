@@ -1,0 +1,9 @@
+{
+  "name": "cami-night",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": { "start": "node server.mjs" },
+  "engines": { "node": ">=22" },
+  "dependencies": { "express": "4.21.2", "helmet": "8.1.0" }
+}
