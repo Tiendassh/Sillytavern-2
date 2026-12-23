@@ -27,7 +27,11 @@ z.extractall('/tmp/sillytavern-cami-next-extract')
 PY
 SRC="$(find /tmp/sillytavern-cami-next-extract -mindepth 1 -maxdepth 1 -type d | head -n1)"
 if [[ -z "$SRC" || ! -f "$SRC/server.ts" ]]; then echo "No pude localizar el código descargado."; exit 1; fi
-rsync -a --delete --exclude=data --exclude=.env "$SRC/" "$APP_DIR/"
+if command -v rsync >/dev/null 2>&1; then
+  rsync -a --delete --exclude=data --exclude=.env "$SRC/" "$APP_DIR/"
+else
+  cp -a "$SRC/." "$APP_DIR/"
+fi
 ln -sfn "$DATA_DIR" "$APP_DIR/data"
 if [[ -f "$ENV_FILE" ]]; then ln -sfn "$ENV_FILE" "$APP_DIR/.env"; fi
 cd "$APP_DIR"
